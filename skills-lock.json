@@ -1,0 +1,53 @@
+{
+  "skills": {
+    "rust-anything": {
+      "commit": "8ec7f008189ec679e2a8c6fac8bcc3385ddd2add",
+      "computedHash": "fe4fb62bb7fc66e43bf418655c20b33db42747c7e6afe14d1cc6aef59e71a4bb",
+      "installMode": "copy",
+      "skillPath": "skills/rust-anything/SKILL.md",
+      "source": "erkamyaman/rust-anything",
+      "sourceType": "github"
+    },
+    "rust-cli": {
+      "commit": "8bab2377d5f02f4b263914c31d60cb27a455de7d",
+      "computedHash": "79d266fa25dfce280e2812387172f6e8df722be6ae76f83ba9e189eaa61c45f0",
+      "installMode": "copy",
+      "skillPath": "skills/rust-cli/SKILL.md",
+      "source": "po4yka/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-crate-release": {
+      "commit": "8bab2377d5f02f4b263914c31d60cb27a455de7d",
+      "computedHash": "0e1c10e4330359268ea2ce14fd117ca6e6b1993ef05d50e6a78a14cb3e4f96ac",
+      "installMode": "copy",
+      "skillPath": "skills/rust-crate-release/SKILL.md",
+      "source": "po4yka/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-performance": {
+      "commit": "8bab2377d5f02f4b263914c31d60cb27a455de7d",
+      "computedHash": "d7e39d88eb8c5c6ba0d008ca50a189e1c9d949191455aaafc816ddbe584ccf30",
+      "installMode": "copy",
+      "skillPath": "skills/rust-performance/SKILL.md",
+      "source": "po4yka/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-skills": {
+      "commit": "0e94a9e517cb2539bfd30694f5d785f610c27374",
+      "computedHash": "b6f486972d704a07a85678ccf8f4a47b2a5a21d69e93eccc9caeb027dc8edadb",
+      "installMode": "copy",
+      "skillPath": "SKILL.md",
+      "source": "leonardomso/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-unsafe": {
+      "commit": "8bab2377d5f02f4b263914c31d60cb27a455de7d",
+      "computedHash": "b1f26363b48464c3c9d2e84f6649c02d6d756ec4c304db9488e2abc3bb609134",
+      "installMode": "copy",
+      "skillPath": "skills/rust-unsafe/SKILL.md",
+      "source": "po4yka/rust-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

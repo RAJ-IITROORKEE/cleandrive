@@ -1,0 +1,2 @@
+{"name":"generated-output-and-source","args":["scan-basic"],"files":{"fixture/web/package.json":"{\"dependencies\":{\"next\":\"1.0.0\"}}","fixture/web/.next/cache.bin":"six123","fixture/web/src/index.js":"source"}}
+{"name":"no-generated-output","args":["scan-empty"],"files":{"fixture/app/src/readme.txt":"keep"}}

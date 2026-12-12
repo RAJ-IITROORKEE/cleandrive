@@ -1,0 +1,14 @@
+{
+  "name": "cleandrive-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CleanDrive — safe disk diagnosis & cleanup as an Agent Skill + cross-platform CLI.",
+  "workspaces": [
+    "cli"
+  ],
+  "scripts": {
+    "scan": "node cli/bin/cleandrive.js scan",
+    "clean": "node cli/bin/cleandrive.js clean"
+  },
+  "license": "GPL-3.0-only"
+}

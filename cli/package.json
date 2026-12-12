@@ -1,0 +1,35 @@
+{
+  "name": "cleandrive",
+  "version": "1.1.0",
+  "description": "Diagnose a full disk or bloated dev workspace and reclaim space safely. Ranks OS caches and project junk (node_modules, builds, caches) into safety tiers and deletes only what you approve. Cross-platform: Windows, macOS, Linux. Native-fast (robocopy/du).",
+  "type": "module",
+  "bin": {
+    "cleandrive": "./bin/cleandrive.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "scan": "node bin/cleandrive.js scan",
+    "test": "node --test"
+  },
+  "keywords": [
+    "disk",
+    "cleanup",
+    "cache",
+    "disk-full",
+    "storage",
+    "cli",
+    "agent-skills"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rajra/cleandrive"
+  }
+}

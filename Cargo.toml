@@ -1,0 +1,35 @@
+[package]
+name = "cleandrive"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Read-only disk evidence for people and their agents."
+license = "GPL-3.0-only"
+readme = "README.md"
+# Releasing needs separate approval; this stops an accidental `cargo publish`.
+publish = false
+
+# No third-party crates. Each addition needs a stated reason (see AGENTS.md).
+[dependencies]
+
+[lints.rust]
+# Policy and traversal stay safe Rust. A future OS call gets its own module
+# with a documented, local `#[allow(unsafe_code)]`.
+unsafe_code = "deny"
+
+# Small build folder. The crate compiles in a few seconds, so the
+# incremental cache (about 40 MiB) and debug symbol files (about 30 MiB)
+# cost more disk than they save time. Panic messages still name file and line.
+[profile.dev]
+debug = false
+incremental = false
+
+# One small, fast, self-contained executable.
+# Optimised for size: the scan spends its time inside Windows listing folders,
+# so `opt-level = 3` measured no faster on the benchmark trees and is 32 KiB larger.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

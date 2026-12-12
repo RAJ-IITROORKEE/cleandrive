@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+*.tgz
+coverage/
+/dev/
+/plan.md
+/handoff.md
+/target/
+# Third-party agent skills used for development only; restore with `npx skills install`.
+/.agents/
+/.claude/

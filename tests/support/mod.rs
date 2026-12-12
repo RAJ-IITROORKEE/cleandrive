@@ -1,0 +1,459 @@
+//! Shared helpers for the process-level tests: throwaway fixture trees, a
+//! runner for the built executable, and a small strict JSON parser that is
+//! independent of the program's own JSON writer.
+
+#![allow(dead_code)] // Each test file uses a different part of this module.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::time::UNIX_EPOCH;
+
+// ---------------------------------------------------------------- fixtures
+
+/// A generated folder tree under Cargo's test scratch directory. It is
+/// removed again when the value is dropped.
+pub struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    pub fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("a stale fixture should be removable");
+        }
+        fs::create_dir_all(&root).expect("the fixture root should be creatable");
+        Fixture { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Absolute path of a `/`-separated path inside the fixture.
+    pub fn path(&self, relative: &str) -> PathBuf {
+        relative
+            .split('/')
+            .fold(self.root.clone(), |path, part| path.join(part))
+    }
+
+    pub fn dir(&self, relative: &str) {
+        fs::create_dir_all(self.path(relative)).expect("a fixture folder should be creatable");
+    }
+
+    pub fn file(&self, relative: &str, bytes: usize) {
+        let path = self.path(relative);
+        let parent = path.parent().expect("a fixture file has a parent");
+        fs::create_dir_all(parent).expect("a fixture folder should be creatable");
+        fs::write(&path, vec![b'x'; bytes]).expect("a fixture file should be writable");
+    }
+
+    /// Creates an NTFS junction, which needs no special privilege.
+    pub fn junction(&self, link: &str, destination: &str) {
+        let status = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(self.path(link))
+            .arg(self.path(destination))
+            .output()
+            .expect("cmd should start");
+        assert!(status.status.success(), "mklink /J failed: {status:?}");
+    }
+
+    /// Forbids everyone from listing a folder until the returned guard is
+    /// dropped. The owner keeps the right to lift the ban again.
+    pub fn deny_listing(&self, relative: &str) -> DenyGuard {
+        let path = self.path(relative);
+        let output = Command::new("icacls")
+            .arg(&path)
+            .args(["/deny", "*S-1-1-0:(RD)"])
+            .output()
+            .expect("icacls should start");
+        assert!(output.status.success(), "icacls /deny failed: {output:?}");
+        DenyGuard { path }
+    }
+
+    /// Removes a junction itself, leaving its destination alone.
+    pub fn remove_junction(&self, link: &str) {
+        fs::remove_dir(self.path(link)).expect("a junction should be removable");
+    }
+
+    /// Every entry with its kind, size and last-write time, without entering
+    /// links. Two equal snapshots mean the tree was not changed.
+    pub fn snapshot(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut pending = vec![self.root.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in fs::read_dir(&folder).expect("a fixture folder should be listable") {
+                let entry = entry.expect("a fixture entry should be readable");
+                let path = entry.path();
+                let metadata = fs::symlink_metadata(&path).expect("fixture metadata");
+                let kind = metadata.file_type();
+                let modified = metadata
+                    .modified()
+                    .expect("a last-write time")
+                    .duration_since(UNIX_EPOCH)
+                    .expect("a time after 1970")
+                    .as_nanos();
+                let label = if kind.is_symlink() {
+                    "link"
+                } else if kind.is_dir() {
+                    pending.push(path.clone());
+                    "dir"
+                } else {
+                    "file"
+                };
+                let relative = path
+                    .strip_prefix(&self.root)
+                    .expect("an entry below the root");
+                rows.push(format!(
+                    "{}|{label}|{}|{modified}",
+                    relative.display(),
+                    metadata.len()
+                ));
+            }
+        }
+        rows.sort();
+        rows
+    }
+}
+
+/// Lifts a listing ban when dropped, so the fixture can be removed again.
+pub struct DenyGuard {
+    path: PathBuf,
+}
+
+impl Drop for DenyGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("icacls")
+            .arg(&self.path)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+// ------------------------------------------------------------------ runner
+
+pub struct Run {
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs the built executable and captures everything it produced.
+pub fn cleandrive<I, S>(arguments: I) -> Run
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run(Command::new(env!("CARGO_BIN_EXE_cleandrive")).args(arguments))
+}
+
+/// Like `cleandrive`, started in a given working directory.
+pub fn cleandrive_in<I, S>(directory: &Path, arguments: I) -> Run
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run(Command::new(env!("CARGO_BIN_EXE_cleandrive"))
+        .current_dir(directory)
+        .args(arguments))
+}
+
+fn run(command: &mut Command) -> Run {
+    let output = command
+        .output()
+        .expect("the cleandrive binary should start");
+    Run {
+        status: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("stdout should be UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("stderr should be UTF-8"),
+    }
+}
+
+/// Runs `dev scan <root> --json` with extra options and parses the report.
+/// Fails the test unless the scan exits 0 with an empty stderr.
+pub fn dev_scan(root: &Path, options: &[&str]) -> Value {
+    let mut arguments = vec![
+        OsStr::new("dev"),
+        OsStr::new("scan"),
+        root.as_os_str(),
+        OsStr::new("--json"),
+    ];
+    arguments.extend(options.iter().map(OsStr::new));
+    let run = cleandrive(arguments);
+    assert_eq!(run.status, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stderr, "");
+    parse_json(&run.stdout)
+}
+
+/// The report's targets as `relative/path -> size`, relative to `root`.
+pub fn target_sizes(report: &Value, root: &Path) -> BTreeMap<String, u64> {
+    let prefix = format!("{}\\", root.to_str().expect("a Unicode fixture root"));
+    report
+        .get("targets")
+        .as_list()
+        .iter()
+        .map(|target| {
+            let path = target.get("path").as_str();
+            let relative = path
+                .strip_prefix(&prefix)
+                .unwrap_or_else(|| panic!("target outside the root: {path}"));
+            (relative.replace('\\', "/"), target.get("size").as_u64())
+        })
+        .collect()
+}
+
+// -------------------------------------------------------------------- JSON
+
+/// A parsed JSON value. Numbers are whole and non-negative, which is all the
+/// reports contain; anything else fails the test.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(u64),
+    Text(String),
+    List(Vec<Value>),
+    Object(Vec<(String, Value)>),
+}
+
+impl Value {
+    pub fn get(&self, key: &str) -> &Value {
+        self.find(key)
+            .unwrap_or_else(|| panic!("missing member {key:?} in {self:?}"))
+    }
+
+    pub fn find(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Object(members) => members
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
+            other => panic!("expected an object, found {other:?}"),
+        }
+    }
+
+    pub fn keys(&self) -> Vec<&str> {
+        match self {
+            Value::Object(members) => members.iter().map(|(name, _)| name.as_str()).collect(),
+            other => panic!("expected an object, found {other:?}"),
+        }
+    }
+
+    pub fn as_u64(&self) -> u64 {
+        match self {
+            Value::Number(number) => *number,
+            other => panic!("expected a number, found {other:?}"),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Value::Text(text) => text,
+            other => panic!("expected a string, found {other:?}"),
+        }
+    }
+
+    pub fn as_bool(&self) -> bool {
+        match self {
+            Value::Bool(flag) => *flag,
+            other => panic!("expected a boolean, found {other:?}"),
+        }
+    }
+
+    pub fn as_list(&self) -> &[Value] {
+        match self {
+            Value::List(items) => items,
+            other => panic!("expected an array, found {other:?}"),
+        }
+    }
+}
+
+/// Parses exactly one JSON document. Panics on anything RFC 8259 forbids:
+/// raw control characters in strings, trailing commas, duplicate member
+/// names, or text after the document.
+pub fn parse_json(text: &str) -> Value {
+    let mut parser = Parser {
+        bytes: text.as_bytes(),
+        at: 0,
+    };
+    let value = parser.value();
+    parser.skip_whitespace();
+    assert_eq!(
+        parser.at,
+        parser.bytes.len(),
+        "text after the JSON document"
+    );
+    value
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> u8 {
+        *self
+            .bytes
+            .get(self.at)
+            .unwrap_or_else(|| panic!("JSON ended early at byte {}", self.at))
+    }
+
+    fn skip_whitespace(&mut self) {
+        while matches!(self.bytes.get(self.at), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.at += 1;
+        }
+    }
+
+    fn expect(&mut self, literal: &str) {
+        let end = self.at + literal.len();
+        assert_eq!(
+            self.bytes.get(self.at..end),
+            Some(literal.as_bytes()),
+            "expected {literal:?} at byte {}",
+            self.at
+        );
+        self.at = end;
+    }
+
+    fn value(&mut self) -> Value {
+        self.skip_whitespace();
+        match self.peek() {
+            b'{' => self.object(),
+            b'[' => self.list(),
+            b'"' => Value::Text(self.string()),
+            b't' => {
+                self.expect("true");
+                Value::Bool(true)
+            }
+            b'f' => {
+                self.expect("false");
+                Value::Bool(false)
+            }
+            b'n' => {
+                self.expect("null");
+                Value::Null
+            }
+            b'0'..=b'9' => self.number(),
+            other => panic!("unexpected byte {other:#04x} at {}", self.at),
+        }
+    }
+
+    fn number(&mut self) -> Value {
+        let start = self.at;
+        while matches!(self.bytes.get(self.at), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+        let digits = std::str::from_utf8(&self.bytes[start..self.at]).expect("ASCII digits");
+        assert!(
+            digits == "0" || !digits.starts_with('0'),
+            "leading zero in {digits}"
+        );
+        assert!(
+            !matches!(self.bytes.get(self.at), Some(b'.' | b'e' | b'E')),
+            "only whole numbers are expected"
+        );
+        Value::Number(digits.parse().expect("a number that fits in 64 bits"))
+    }
+
+    fn string(&mut self) -> String {
+        self.expect("\"");
+        let mut decoded = Vec::new();
+        loop {
+            let byte = self.peek();
+            self.at += 1;
+            match byte {
+                b'"' => break,
+                b'\\' => {
+                    let escape = self.peek();
+                    self.at += 1;
+                    match escape {
+                        b'"' | b'\\' | b'/' => decoded.push(escape),
+                        b'n' => decoded.push(b'\n'),
+                        b'r' => decoded.push(b'\r'),
+                        b't' => decoded.push(b'\t'),
+                        b'b' => decoded.push(0x08),
+                        b'f' => decoded.push(0x0c),
+                        b'u' => {
+                            let hex = std::str::from_utf8(&self.bytes[self.at..self.at + 4])
+                                .expect("four hex digits");
+                            let code = u32::from_str_radix(hex, 16).expect("four hex digits");
+                            self.at += 4;
+                            let character =
+                                char::from_u32(code).expect("an escape outside the surrogates");
+                            decoded
+                                .extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+                        }
+                        other => panic!("invalid escape \\{}", char::from(other)),
+                    }
+                }
+                0x00..=0x1f => panic!("raw control character {byte:#04x} in a string"),
+                other => decoded.push(other),
+            }
+        }
+        String::from_utf8(decoded).expect("a UTF-8 string")
+    }
+
+    fn list(&mut self) -> Value {
+        self.expect("[");
+        let mut items = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == b']' {
+            self.at += 1;
+            return Value::List(items);
+        }
+        loop {
+            items.push(self.value());
+            self.skip_whitespace();
+            match self.peek() {
+                b',' => self.at += 1,
+                b']' => {
+                    self.at += 1;
+                    return Value::List(items);
+                }
+                other => panic!("expected ',' or ']', found {other:#04x}"),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Value {
+        self.expect("{");
+        let mut members: Vec<(String, Value)> = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == b'}' {
+            self.at += 1;
+            return Value::Object(members);
+        }
+        loop {
+            self.skip_whitespace();
+            let name = self.string();
+            assert!(
+                members.iter().all(|(existing, _)| *existing != name),
+                "duplicate member {name:?}"
+            );
+            self.skip_whitespace();
+            self.expect(":");
+            let value = self.value();
+            members.push((name, value));
+            self.skip_whitespace();
+            match self.peek() {
+                b',' => self.at += 1,
+                b'}' => {
+                    self.at += 1;
+                    return Value::Object(members);
+                }
+                other => panic!("expected ',' or '}}', found {other:#04x}"),
+            }
+        }
+    }
+}
