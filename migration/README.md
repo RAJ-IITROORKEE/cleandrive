@@ -1,5 +1,7 @@
 # Record the legacy scan in a disposable Windows VM
 
+> **Retired on 2026-12-12.** This procedure was never run. Parity with the legacy scan is checked by the benchmark harness in `benchmarks/` instead. The text below is kept for history.
+
 This development gate is **not** an installation guide. Run it only inside a clean x64 Windows VM, with the network disconnected for execution and host folders, clipboard sharing, and host credential sharing disabled. Use a standard user on the guest. `rust-anything` does not provide an OS sandbox. The guest is the isolation boundary; the probe only checks a known synthetic tree and its output.
 
 ## Stage the two cases

@@ -1,59 +1,51 @@
-# Dev-Workspace Junk Targets (any OS, any project)
+# Folder names matched by `dev scan`
 
-Regenerable folders that accumulate inside development workspaces. The
-`cleandrive dev scan <folder>` command finds and measures all of these
-automatically (native-fast). Tier 1 regenerates on demand; tier 2 is
-review-first. `.git` / `.svn` / `.hg` are NEVER matched or entered.
+A folder with one of these names becomes a target. Exact names are case-sensitive. A file with the same name is ignored. `.git`, `.svn` and `.hg` are never matched and never entered.
 
-## Tier 1 — safe, regenerates on demand
+A match is a candidate for review. It is not proof that the folder can be removed.
 
-| Folder | Ecosystem | What it is | Regenerates with |
-|---|---|---|---|
-| `node_modules` | Node.js | dependencies | `npm/pnpm/yarn install` |
-| `bower_components` | legacy web | dependencies | `bower install` |
-| `vendor` | Go/PHP/Ruby | dependencies | `go mod tidy` / `composer install` / `bundle install` |
-| `Pods` | iOS | CocoaPods deps | `pod install` |
-| `.venv`, `venv` | Python | virtualenv | `python -m venv` + `pip install -r requirements.txt` |
-| `dist`, `build`, `out`, `output` | any | compiler/bundler output | project build command |
-| `.next` | Next.js | build output | `next build` |
-| `.nuxt`, `.output` | Nuxt/Nitro | build output | `nuxt build` |
-| `.svelte-kit` | SvelteKit | build output | `vite build` |
-| `.angular` | Angular | build cache | `ng build` |
-| `target` | Rust/JVM | build output | `cargo build` / `mvn package` |
-| `obj` | .NET | intermediate output | `dotnet build` |
-| `DerivedData` | Xcode | build products | `xcodebuild` |
-| `.turbo` | Turborepo | task cache | auto on next run |
-| `.parcel-cache`, `.vite`, `.eslintcache` | bundlers/linters | caches | auto on next run |
-| `coverage`, `.nyc_output` | testing | coverage reports | test run with coverage |
-| `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | Python | tool caches | auto on next run |
-| `.gradle` | Gradle | build cache | auto on next build |
+## `dependencies`
 
-## Tier 2 — review first
+| Folder | What it usually is | Comes back with |
+| --- | --- | --- |
+| `node_modules` | Node.js dependencies | `npm/pnpm/yarn install` |
+| `bower_components` | Bower dependencies | `bower install` |
+| `vendor` | Vendored dependencies (Go/PHP/Ruby) | `go mod` / `composer` / `bundle install` |
+| `Pods` | CocoaPods dependencies | `pod install` |
+| `.venv`, `venv` | Python virtualenv | `python -m venv`, then `pip install` |
 
-| Folder / pattern | Why review |
-|---|---|
-| `bin` | .NET build output **or** hand-written CLI scripts — verify which |
-| `.cache` | usually tool cache (webpack/babel), but some tools store state |
-| `.vercel`, `.serverless` | deploy metadata; deleting means re-linking the project |
-| `artifacts` | project-specific build store; may hold the only copy of a release |
-| `tmp`, `temp`, `logs` | check nothing running is writing there |
-| `.next-*` / `.next_*` | orphaned Next.js build variants (`.next-local`, `.next-validation`…) |
-| `*-deploy*`, `*-backup*`, `*-old`, `*-copy*` | possible stale deploy/backup clone — may be the only copy of something |
+## `build-output`
 
-## Agent workflow for cleaning a workspace
+| Folder | What it usually is | Comes back with |
+| --- | --- | --- |
+| `dist`, `build`, `out`, `output` | Compiler or bundler output | The project's build command |
+| `.next` | Next.js build output | `next build` |
+| `.nuxt`, `.output` | Nuxt/Nitro output | `nuxt build` |
+| `.svelte-kit` | SvelteKit output | `vite build` |
+| `.angular` | Angular build cache | `ng build` |
+| `target` | Rust or JVM build output | `cargo build` / `mvn package` |
+| `obj` | .NET intermediate output | `dotnet build` |
+| `DerivedData` | Xcode build products | `xcodebuild` |
 
-```bash
-# 1. Read-only diagnosis (fast: native robocopy/du measuring)
-cleandrive dev scan <workspace-folder>            # human report
-cleandrive dev scan <workspace-folder> --json     # machine-readable
+## `cache`
 
-# 2. Present tiers to the user, wait for explicit approval (Golden Rule).
+| Folder | What it usually is | Comes back with |
+| --- | --- | --- |
+| `.turbo`, `.parcel-cache`, `.vite`, `.eslintcache` | Bundler and linter caches | The next run |
+| `coverage`, `.nyc_output` | Test coverage reports | A test run with coverage |
+| `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | Python tool caches | The next run |
+| `.gradle` | Gradle build cache | The next build |
 
-# 3. Clean only approved tiers (concurrent, native-fast deletion)
-cleandrive dev clean <workspace-folder> --tier 1 --yes
-cleandrive dev clean <workspace-folder> --tier 1,2 --yes
-```
+## `review`
 
-Safety contract (same as the OS scan): nothing is deleted until the user
-names the tiers; locked files are skipped silently; source, VCS folders,
-documents and anything not on the list above are never offered.
+The name alone says little here. Look before drawing a conclusion.
+
+| Folder or pattern | Why it needs a look |
+| --- | --- |
+| `bin` | .NET build output, or hand-written scripts |
+| `.cache` | Usually a tool cache, but some tools keep state there |
+| `.vercel`, `.serverless` | Deploy metadata; removing it means linking the project again |
+| `artifacts` | A project-specific build store; may hold the only copy of a release |
+| `tmp`, `temp`, `logs` | Something running may be writing there |
+| `.next-…`, `.next_…` (rule `next-variant`) | A Next.js build folder other than the live `.next` |
+| `…-deploy`, `…-backup`, `…-old`, `…-copy`, also followed by `-`, `_` or `.` and more text (rule `stale-clone`) | Possibly a stale copy of a project, possibly the only copy of something |
