@@ -1,10 +1,15 @@
 name: Release
 
-# Pushing a tag such as v0.6.0 builds the executable from that commit, tests
-# it, and publishes it as a pre-release with its SHA-256.
+# Builds the executable from a tag such as v0.6.0, tests it, and publishes
+# it as a pre-release with its SHA-256.
+#
+# Started by hand for now: Actions > Release > Run workflow, and pick the
+# tag under "Use workflow from". To run it whenever a tag is pushed, add
+# these two lines under `on:`:
+#   push:
+#     tags: ["v*"]
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -27,6 +32,9 @@ jobs:
 
       - name: Check that the tag is the version in Cargo.toml
         run: |
+          if ($env:GITHUB_REF_TYPE -ne "tag") {
+            throw "run this workflow from a tag, not from a branch"
+          }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
           if ("v$version" -ne $env:GITHUB_REF_NAME) {
             throw "tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version"

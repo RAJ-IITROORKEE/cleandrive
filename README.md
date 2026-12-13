@@ -59,7 +59,7 @@ Requirements: Windows 10 or 11, x64.
 Get-FileHash .\cleandrive-v0.6.0-windows-x64.exe -Algorithm SHA256
 ```
 
-The executable is not code-signed, so Windows SmartScreen may warn the first time it runs. It is built by this repository's [release workflow](.github/workflows/release.yml) from the tagged commit.
+The executable is not code-signed, so Windows SmartScreen may warn the first time it runs. The 0.6.0 executable was built on the author's machine from the tagged commit. A [release workflow](.github/workflows/release.yml) that builds it on GitHub instead is in the repository, but GitHub Actions is not running for this repository yet.
 
 **Or build it.** With [Rust](https://rustup.rs) 1.88 or newer, the MSVC toolchain and the Visual Studio C++ build tools:
 
@@ -194,7 +194,7 @@ Neither the skill nor the MCP server has been run end to end inside a coding age
 
 ## Status
 
-Version 0.6.0. Tested with 111 automated tests on generated folder trees, which also run on every push, and run on three real drives.
+Version 0.6.0. Tested with 111 automated tests on generated folder trees, and run on three real drives.
 
 | Area | State |
 | --- | --- |
@@ -211,7 +211,8 @@ Version 0.6.0. Tested with 111 automated tests on generated folder trees, which 
 | The commands as MCP tools (`mcp`) | Done. Checked with the official MCP Inspector; not yet used from inside a coding agent |
 | Known cache locations and tool folders (`caches`) | Done for 36 default locations and every dot-folder in the user profile. Paths of tools that were not installed on the test machine are unverified |
 | An exact, read-only cleanup plan the user can review | Not started. It is the step before any removal |
-| Releases | A pre-release executable with its SHA-256, built by a workflow from the tag. Not code-signed; no installer and no `PATH` entry |
+| Releases | A pre-release executable with its SHA-256, built on the author's machine from the tag. Not code-signed; no installer and no `PATH` entry |
+| Automatic checks on every push | Prepared, not running. The CI and release workflows are in the repository and are started by hand until GitHub Actions is available for it |
 | macOS and Linux | Not started. The Rust code compiles on Windows only |
 | Removing anything | Deliberately absent. Planned as a separate step that acts only on items a person approved, moves them to the Recycle Bin, and keeps a log |
 
@@ -284,7 +285,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 
 This is an early, single-author project, and the interfaces are not stable yet. Bug reports and design feedback are welcome as [GitHub issues](https://github.com/RAJ-IITROORKEE/cleandrive/issues); please open one before starting a larger change.
 
-Before sending a change, run the same checks the project uses, which [CI](.github/workflows/ci.yml) runs on every push:
+Before sending a change, run the same checks the project uses. A [CI workflow](.github/workflows/ci.yml) runs them too, on pull requests and when started by hand:
 
 ```powershell
 cargo fmt --check
