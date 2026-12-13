@@ -101,6 +101,19 @@ fn targets_are_largest_first_with_a_legend_for_the_rules_used() {
 
     let first = &report.get("targets").as_list()[0];
     assert_eq!(first.get("rule").as_str(), "node_modules");
+    // Sizes also come as text, so a reader never has to divide bytes.
+    assert_eq!(first.get("size_text").as_str(), "4.0 KB");
+    assert_eq!(report.get("totals").get("logical_text").as_str(), "9.5 KB");
+    assert_eq!(report.get("totals").get("tier2_text").as_str(), "9.5 KB");
+    assert_eq!(report.get("totals").get("tier1_text").as_str(), "0 B");
+    assert_eq!(
+        report
+            .get("by_rule")
+            .get("node_modules")
+            .get("bytes_text")
+            .as_str(),
+        "4.0 KB"
+    );
     assert_eq!(first.get("files").as_u64(), 2);
     assert!(first.get("complete").as_bool());
 
@@ -271,6 +284,7 @@ fn only_the_largest_targets_of_each_tier_are_listed_and_the_rest_are_summed() {
     let omitted = limited.get("omitted");
     assert_eq!(omitted.get("tier2_targets").as_u64(), 4);
     assert_eq!(omitted.get("tier2_bytes").as_u64(), 100);
+    assert_eq!(omitted.get("tier2_text").as_str(), "100 B");
     assert_eq!(omitted.get("tier1_targets").as_u64(), 0);
     let dist = limited.get("by_rule").get("dist");
     assert_eq!(dist.get("targets").as_u64(), 7);

@@ -103,7 +103,7 @@ What the evidence does not show:
 
 - **Idle is not unused.** Only file writes are seen. A project that is run or read but never written looks idle.
 - **Times can mislead.** A copied folder keeps its old write times, so a project copied yesterday can look idle for years.
-- **Activity is judged downwards.** A recent write counts for the folder that holds it and every folder above it, not for sibling folders. Sources kept outside the folder that holds the target are not seen.
+- **Activity is judged downwards.** A recent write counts for the folder that holds it and the projects above it, not for sibling folders. A folder counts as a project when it holds a manifest or a version-control entry of its own; a plain folder that only holds several projects is not made active by one of them. Sources kept outside the folder that holds the target are not seen.
 - **A manifest is not a guarantee.** It shows what the folder was probably built from. It does not show that the packages are still available or that the build still works.
 - **Version-control history is not read.** `.git` is never entered. Its presence is evidence that the folder is someone's project, not that the work is committed or pushed.
 - **A cloned tool looks like a project.** A tool you installed by cloning its repository is under version control, so its idle caches and build output can reach tier 1.
@@ -119,10 +119,10 @@ One top-level member per line, one target per line.
 | `root`, `max_depth`, `max_entries` | The absolute folder and the limits used. |
 | `inactive_days`, `as_of_unix` | The idle period and the moment ages were measured from. |
 | `top` | The per-tier listing limit that was used. 0 means no limit. |
-| `totals` | `targets`, `logical_bytes`, `files`, and the same split by tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
-| `targets[]` | `path` (absolute), `size` (logical bytes of the files seen), `files`, `rule`, `tier`, `why`, `idle_days` (whole days since the newest write in the project, or `null`), `manifest` (the manifest found, or `null`), `complete`. Tier 1 first, then tier 2; within a tier largest first, equal sizes in path order. At most `top` per tier. |
-| `omitted` | What `top` left out of `targets`: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
-| `by_rule` | For every rule that matched, counting all targets whether listed or not: `targets`, `bytes`, `tier1_targets`, `tier1_bytes`, and the rule's `category` (`dependencies`, `build-output`, `cache`, `review`), `description` and `regenerate`. |
+| `totals` | `targets`, `logical_bytes`, `files`, and the same split by tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. Each byte count has a text twin: `logical_text`, `tier1_text`, `tier2_text`. |
+| `targets[]` | `path` (absolute), `size` (logical bytes of the files seen), `size_text`, `files`, `rule`, `tier`, `why`, `idle_days` (whole days since the newest write in the project, or `null`), `manifest` (the manifest found, or `null`), `complete`. Tier 1 first, then tier 2; within a tier largest first, equal sizes in path order. At most `top` per tier. |
+| `omitted` | What `top` left out of `targets`: `tier1_targets`, `tier1_bytes`, `tier1_text`, `tier2_targets`, `tier2_bytes`, `tier2_text`. |
+| `by_rule` | For every rule that matched, counting all targets whether listed or not: `targets`, `bytes`, `bytes_text`, `tier1_targets`, `tier1_bytes`, `tier1_text`, and the rule's `category` (`dependencies`, `build-output`, `cache`, `review`), `description` and `regenerate`. |
 | `tiers` | One sentence for each tier. |
 | `visited` | `directories` listed and `entries` seen. |
 | `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `protected`, `beyond_depth`. These do not make a report partial. |
@@ -132,6 +132,8 @@ One top-level member per line, one target per line.
 | `caution` | A reminder of what a tier and a size do and do not mean. |
 
 `size` is a logical size: a hard-linked file counts once per name, and compressed or sparse files count at full length. It is not the space that removing the target would free.
+
+Every member ending in `_text` is the byte count beside it written for people, with one decimal and the 1024-based units that Windows Explorer shows: `512 B`, `9.5 KB`, `364.5 MB`, `9.6 GB`. A reader that builds a table should copy the text and leave the arithmetic to the tool.
 
 ## Differences from the legacy Node `dev scan`
 

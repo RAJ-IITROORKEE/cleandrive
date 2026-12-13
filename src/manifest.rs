@@ -79,6 +79,10 @@ impl ManifestSet {
         }
     }
 
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
     /// The first manifest seen that belongs to one of the wanted ecosystems.
     pub fn first_for(self, ecosystems: u16) -> Option<&'static str> {
         KNOWN

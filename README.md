@@ -112,6 +112,8 @@ The tests build small throwaway folder trees under `target\tmp`, run the real ex
 npx skills add RAJ-IITROORKEE/cleandrive
 ```
 
+The skill makes every agent answer in the same fixed format: a drive table, a scan summary, one table per tier with a size and a suggestion for every folder, totals by kind, and what was skipped or unreadable. A complete example is in [skills/cleandrive/references/output-format.md](skills/cleandrive/references/output-format.md).
+
 Like the CLI, the skill is a preview. It only reads and reports, and it has not yet been tested with real agents.
 
 ## Measurements so far

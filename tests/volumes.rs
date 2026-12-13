@@ -85,6 +85,15 @@ fn volumes_reports_the_test_drive_with_the_space_windows_reports() {
         volume.get("file_system"),
         Value::Text(_) | Value::Null
     ));
+    // The same sizes as text, in the units Windows Explorer shows.
+    let total_text = volume.get("total_text").as_str();
+    assert!(
+        [" MB", " GB", " TB"]
+            .iter()
+            .any(|unit| total_text.ends_with(unit)),
+        "total_text was {total_text}"
+    );
+    assert!(volume.get("available_text").as_str().contains(' '));
 }
 
 #[test]

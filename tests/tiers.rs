@@ -361,3 +361,29 @@ fn tier_1_targets_are_listed_before_tier_2() {
     assert_eq!(node_modules.get("tier1_targets").as_u64(), 1);
     assert_eq!(node_modules.get("tier1_bytes").as_u64(), 100);
 }
+
+#[test]
+fn a_folder_that_only_holds_projects_is_not_made_active_by_one_of_them() {
+    let fixture = Fixture::new("tier-container");
+    // `workspace` has no manifest and no repository of its own.
+    fixture.file("workspace/site-backup/site.zip", 700);
+    fixture.dir("workspace/site/.git");
+    fixture.file("workspace/site/package.json", 30);
+    fixture.file("workspace/site/node_modules/pkg/index.js", 100);
+    fixture.age_all(OLD);
+    fixture.file("workspace/site/src/new.js", 10);
+
+    let report = dev_scan(fixture.root(), &[]);
+    let root = fixture.root();
+
+    assert_tier(
+        target(&report, root, "workspace/site/node_modules"),
+        2,
+        &["active"],
+    );
+    // The old copy beside it keeps its own age.
+    let backup = target(&report, root, "workspace/site-backup");
+    assert_tier(backup, 2, &["review-rule"]);
+    let idle = backup.get("idle_days").as_u64();
+    assert!((399..=401).contains(&idle), "idle_days was {idle}");
+}

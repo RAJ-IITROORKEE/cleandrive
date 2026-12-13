@@ -2,6 +2,8 @@
 
 Both commands write one JSON document to stdout.
 
+Every member ending in `_text` is the byte count beside it written for people, such as `364.5 MB` or `9.6 GB`, in the 1024-based units Windows Explorer shows. Copy it into a table as it is; do not recalculate it.
+
 ## `volumes`
 
 | Member | Meaning |
@@ -10,8 +12,8 @@ Both commands write one JSON document to stdout.
 | `volumes[].root` | The drive root, such as `C:\`. |
 | `volumes[].kind` | `fixed`, `removable`, `network`, `optical`, `ramdisk` or `unknown`. Only `fixed` drives carry the members below. |
 | `label`, `file_system` | Volume label and file system, or `null`. |
-| `total_bytes`, `free_bytes` | Size and free bytes of the volume. |
-| `available_bytes` | Free bytes this user may use. |
+| `total_bytes`, `total_text`, `free_bytes` | Size and free bytes of the volume. |
+| `available_bytes`, `available_text` | Free bytes this user may use. |
 | `used_percent` | Whole percentage in use, rounded down. |
 | `low_space` | True when under 5 percent or under 5 GiB is available. |
 
@@ -27,10 +29,10 @@ One top-level member per line, one target per line.
 | `max_depth`, `max_entries` | The limits that were used. |
 | `inactive_days`, `as_of_unix` | The idle period, and the moment ages were measured from. |
 | `top` | How many targets of each tier are listed. 0 means all. |
-| `totals` | `targets`, `logical_bytes`, `files`, and per tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
-| `targets[]` | `path`, `size`, `files`, `rule`, `tier`, `why`, `idle_days`, `manifest`, `complete`. Tier 1 first, then tier 2; largest first within a tier; at most `top` per tier. |
-| `omitted` | What `top` left out of `targets`: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
-| `by_rule` | For every rule that matched, over all targets whether listed or not: `targets`, `bytes`, `tier1_targets`, `tier1_bytes`, and the rule's `category`, `description` and `regenerate`. |
+| `totals` | `targets`, `logical_bytes`, `logical_text`, `files`, and per tier: `tier1_targets`, `tier1_bytes`, `tier1_text`, `tier2_targets`, `tier2_bytes`, `tier2_text`. |
+| `targets[]` | `path`, `size`, `size_text`, `files`, `rule`, `tier`, `why`, `idle_days`, `manifest`, `complete`. Tier 1 first, then tier 2; largest first within a tier; at most `top` per tier. |
+| `omitted` | What `top` left out of `targets`: `tier1_targets`, `tier1_bytes`, `tier1_text`, `tier2_targets`, `tier2_bytes`, `tier2_text`. |
+| `by_rule` | For every rule that matched, over all targets whether listed or not: `targets`, `bytes`, `bytes_text`, `tier1_targets`, `tier1_bytes`, `tier1_text`, and the rule's `category`, `description` and `regenerate`. |
 | `tiers` | One sentence for each tier. |
 | `visited` | `directories` listed and `entries` seen. |
 | `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `protected`, `beyond_depth`. These do not make a report partial. |

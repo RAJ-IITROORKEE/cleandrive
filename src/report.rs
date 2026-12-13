@@ -157,16 +157,22 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: O
     json.number(tiers[0].targets + tiers[1].targets);
     json.raw(",\"logical_bytes\":");
     json.number(total_bytes);
+    json.raw(",\"logical_text\":");
+    json.size_text(total_bytes);
     json.raw(",\"files\":");
     json.number(total_files);
     json.raw(",\"tier1_targets\":");
     json.number(tiers[0].targets);
     json.raw(",\"tier1_bytes\":");
     json.number(tiers[0].bytes);
+    json.raw(",\"tier1_text\":");
+    json.size_text(tiers[0].bytes);
     json.raw(",\"tier2_targets\":");
     json.number(tiers[1].targets);
     json.raw(",\"tier2_bytes\":");
     json.number(tiers[1].bytes);
+    json.raw(",\"tier2_text\":");
+    json.size_text(tiers[1].bytes);
     json.raw("},\n\"targets\":[");
     if listed > 0 {
         json.raw("\n");
@@ -177,10 +183,14 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: O
     json.number(omitted[0].targets);
     json.raw(",\"tier1_bytes\":");
     json.number(omitted[0].bytes);
+    json.raw(",\"tier1_text\":");
+    json.size_text(omitted[0].bytes);
     json.raw(",\"tier2_targets\":");
     json.number(omitted[1].targets);
     json.raw(",\"tier2_bytes\":");
     json.number(omitted[1].bytes);
+    json.raw(",\"tier2_text\":");
+    json.size_text(omitted[1].bytes);
     json.raw("},\n\"by_rule\":{");
     // Every rule that matched, in the fixed order of the rule table, with
     // its description once. This also covers the targets that `top` left out.
@@ -312,6 +322,20 @@ impl Json {
         }
     }
 
+    /// Appends a size as a ready-made string such as `"1.2 GB"`, so that a
+    /// reader can copy it instead of dividing bytes.
+    fn size_text(&mut self, bytes: u64) {
+        let text = size_text(bytes);
+        self.string(&text);
+    }
+
+    fn size_text_or_null(&mut self, bytes: Option<u64>) {
+        match bytes {
+            Some(bytes) => self.size_text(bytes),
+            None => self.raw("null"),
+        }
+    }
+
     fn string_or_null(&mut self, value: Option<&str>) {
         match value {
             Some(value) => self.string(value),
@@ -345,6 +369,8 @@ impl Json {
         self.string(path);
         self.raw(",\"size\":");
         self.number(target.logical_bytes);
+        self.raw(",\"size_text\":");
+        self.size_text(target.logical_bytes);
         self.raw(",\"files\":");
         self.number(target.files);
         self.raw(",\"rule\":");
@@ -373,10 +399,14 @@ impl Json {
         self.number(total.targets);
         self.raw(",\"bytes\":");
         self.number(total.bytes);
+        self.raw(",\"bytes_text\":");
+        self.size_text(total.bytes);
         self.raw(",\"tier1_targets\":");
         self.number(total.tier1_targets);
         self.raw(",\"tier1_bytes\":");
         self.number(total.tier1_bytes);
+        self.raw(",\"tier1_text\":");
+        self.size_text(total.tier1_bytes);
         self.raw(",\"category\":");
         self.string(rule.category.as_str());
         self.raw(",\"description\":");
@@ -404,10 +434,14 @@ impl Json {
         let space = volume.space;
         self.raw(",\"total_bytes\":");
         self.number_or_null(space.map(|space| space.total_bytes));
+        self.raw(",\"total_text\":");
+        self.size_text_or_null(space.map(|space| space.total_bytes));
         self.raw(",\"free_bytes\":");
         self.number_or_null(space.map(|space| space.free_bytes));
         self.raw(",\"available_bytes\":");
         self.number_or_null(space.map(|space| space.available_bytes));
+        self.raw(",\"available_text\":");
+        self.size_text_or_null(space.map(|space| space.available_bytes));
         self.raw(",\"used_percent\":");
         self.number_or_null(space.and_then(|space| {
             let used = space.total_bytes.checked_sub(space.free_bytes)?;
@@ -424,5 +458,54 @@ impl Json {
             None => self.raw("null"),
         }
         self.raw("}");
+    }
+}
+
+/// A size as people read it: one decimal, in the 1024-based units that
+/// Windows Explorer shows as KB, MB and GB.
+fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut unit = 0;
+    let mut unit_bytes: u128 = 1024;
+    loop {
+        // Tenths of the unit, rounded to the nearest. Widened so that the
+        // multiplication cannot overflow.
+        let tenths = (u128::from(bytes) * 10 + unit_bytes / 2) / unit_bytes;
+        if tenths < 10_240 || unit == UNITS.len() - 1 {
+            return format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit]);
+        }
+        unit += 1;
+        unit_bytes *= 1024;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_text;
+
+    #[test]
+    fn sizes_read_as_windows_explorer_shows_them() {
+        let cases: [(u64, &str); 12] = [
+            (0, "0 B"),
+            (1, "1 B"),
+            (1023, "1023 B"),
+            (1024, "1.0 KB"),
+            (1536, "1.5 KB"),
+            (9745, "9.5 KB"),
+            // Rounds up into the next unit instead of printing "1024.0 KB".
+            (1_048_575, "1.0 MB"),
+            (1_048_576, "1.0 MB"),
+            (382_188_662, "364.5 MB"),
+            (10_274_209_429, "9.6 GB"),
+            (1_000_169_226_240, "931.5 GB"),
+            (u64::MAX, "16384.0 PB"),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(size_text(bytes), expected, "{bytes} bytes");
+        }
     }
 }

@@ -70,6 +70,11 @@ pub struct Target {
 pub struct Project {
     /// The nearest folder above this one that also holds a target.
     parent: Option<usize>,
+    /// True when the folder itself holds a manifest or a version-control
+    /// entry, which makes it a project and not a plain container of
+    /// projects. Only a project takes on the activity of the projects
+    /// nested inside it.
+    is_project_root: bool,
     /// Manifest files seen directly inside the folder.
     pub manifests: ManifestSet,
     /// True when the folder, or a folder above it, holds a `.git`, `.svn` or
@@ -271,6 +276,10 @@ pub fn scan(root: &Path, inside_repository: bool, limits: &Limits) -> Outcome {
 
 /// Folds what was seen inside targets and inside nested projects into each
 /// project, so a project's evidence covers its whole subtree.
+///
+/// A nested project counts for the folder above it only when that folder is
+/// itself a project. A workspace folder that merely holds several projects
+/// is not made active by one of them.
 fn settle_evidence(targets: &[Target], projects: &mut [Project]) {
     for target in targets {
         let project = &mut projects[target.project];
@@ -283,6 +292,9 @@ fn settle_evidence(targets: &[Target], projects: &mut [Project]) {
         let Some(parent) = projects[index].parent else {
             continue;
         };
+        if !projects[parent].is_project_root {
+            continue;
+        }
         let newest_write = projects[index].newest_write;
         let evidence_complete = projects[index].evidence_complete;
         let above = &mut projects[parent];
@@ -435,6 +447,7 @@ impl Shared<'_> {
         let mut listing = Listing::default();
         let mut manifests = ManifestSet::default();
         let mut version_controlled = search.version_controlled;
+        let mut has_own_repository = false;
         let mut matched: Vec<(PathBuf, &'static Rule)> = Vec::new();
         let mut to_search: Vec<PathBuf> = Vec::new();
         let mut unsearched = false;
@@ -467,13 +480,13 @@ impl Shared<'_> {
                     if let Some(name) = name {
                         manifests.note(name);
                         // A Git worktree or submodule has a `.git` file.
-                        version_controlled |= rules::is_version_control(name);
+                        has_own_repository |= rules::is_version_control(name);
                     }
                 }
                 EntryKind::Directory => {
                     if name.is_some_and(rules::is_version_control) {
                         tally.version_control += 1;
-                        version_controlled = true;
+                        has_own_repository = true;
                     } else if name.is_some_and(|name| rules::is_protected_child(place, name)) {
                         tally.protected += 1;
                     } else if let Some(rule) = name.and_then(rules::match_directory) {
@@ -488,6 +501,7 @@ impl Shared<'_> {
             }
         }
         self.count_entries(listing.uncounted);
+        version_controlled |= has_own_repository;
 
         let evidence_complete = !listing.broken && !unsearched;
         let scope = if matched.is_empty() {
@@ -498,6 +512,7 @@ impl Shared<'_> {
             let project = found.projects.len();
             found.projects.push(Project {
                 parent: search.scope,
+                is_project_root: has_own_repository || !manifests.is_empty(),
                 manifests,
                 version_controlled,
                 newest_write: listing.newest_write,
