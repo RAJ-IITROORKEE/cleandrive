@@ -1,0 +1,3 @@
+# Store and check out every file exactly as committed, on every machine.
+# The legacy baseline under cli/ is pinned by hash, so line endings must not be rewritten.
+* -text

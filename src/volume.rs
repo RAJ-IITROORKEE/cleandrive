@@ -1,0 +1,213 @@
+//! Volume facts from Windows: which drive letters exist, what kind of drive
+//! each one is, and how much space it has.
+//!
+//! This is the only module that calls the operating system directly, because
+//! the Rust standard library has no API for drive kinds or free space. It
+//! holds no policy. Every call passes a fixed, NUL-terminated root such as
+//! `C:\` and reads back plain integers or fixed-size buffers that live on
+//! this module's own stack.
+//!
+//! References:
+//! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives>
+//! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew>
+//! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw>
+//! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw>
+
+#![allow(unsafe_code)]
+
+use std::ptr;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLogicalDrives() -> u32;
+    fn GetDriveTypeW(root: *const u16) -> u32;
+    fn GetDiskFreeSpaceExW(
+        directory: *const u16,
+        available_to_caller: *mut u64,
+        total: *mut u64,
+        free: *mut u64,
+    ) -> i32;
+    fn GetVolumeInformationW(
+        root: *const u16,
+        label: *mut u16,
+        label_length: u32,
+        serial_number: *mut u32,
+        maximum_component_length: *mut u32,
+        flags: *mut u32,
+        file_system: *mut u16,
+        file_system_length: u32,
+    ) -> i32;
+}
+
+// Return values of `GetDriveTypeW`.
+const DRIVE_NO_ROOT_DIR: u32 = 1;
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
+const DRIVE_REMOTE: u32 = 4;
+const DRIVE_CDROM: u32 = 5;
+const DRIVE_RAMDISK: u32 = 6;
+
+/// `MAX_PATH + 1`, the buffer length the documentation asks for.
+const NAME_BUFFER: usize = 261;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    Fixed,
+    Removable,
+    Network,
+    Optical,
+    RamDisk,
+    Unknown,
+}
+
+impl DriveKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DriveKind::Fixed => "fixed",
+            DriveKind::Removable => "removable",
+            DriveKind::Network => "network",
+            DriveKind::Optical => "optical",
+            DriveKind::RamDisk => "ramdisk",
+            DriveKind::Unknown => "unknown",
+        }
+    }
+
+    /// Whether the drive's content is stored on this machine.
+    pub fn is_local(self) -> bool {
+        matches!(
+            self,
+            DriveKind::Fixed | DriveKind::Removable | DriveKind::RamDisk
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
+    pub total_bytes: u64,
+    /// Free bytes on the volume.
+    pub free_bytes: u64,
+    /// Free bytes this user may use; smaller than `free_bytes` under a quota.
+    pub available_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct Volume {
+    /// Upper-case ASCII drive letter.
+    pub letter: u8,
+    pub kind: DriveKind,
+    /// `None` when the volume was not asked or did not answer.
+    pub space: Option<Space>,
+    pub label: Option<String>,
+    pub file_system: Option<String>,
+}
+
+/// Every drive letter that exists, with space and names for fixed drives.
+///
+/// Only fixed drives are asked for details. A network drive can stall for a
+/// long time and an empty card reader has nothing to report.
+pub fn list() -> Vec<Volume> {
+    // SAFETY: takes no arguments and returns a bit mask by value.
+    let mask = unsafe { GetLogicalDrives() };
+
+    (0..26_u8)
+        .filter(|index| mask & (1 << index) != 0)
+        .filter_map(|index| {
+            let letter = b'A' + index;
+            let kind = drive_kind(letter)?;
+            let (space, label, file_system) = if kind == DriveKind::Fixed {
+                let (label, file_system) = names(letter);
+                (space(letter), label, file_system)
+            } else {
+                (None, None, None)
+            };
+            Some(Volume {
+                letter,
+                kind,
+                space,
+                label,
+                file_system,
+            })
+        })
+        .collect()
+}
+
+/// The kind of drive behind a letter, or `None` if the letter is not in use.
+pub fn drive_kind(letter: u8) -> Option<DriveKind> {
+    let root = root_of(letter);
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    match kind {
+        DRIVE_NO_ROOT_DIR => None,
+        DRIVE_REMOVABLE => Some(DriveKind::Removable),
+        DRIVE_FIXED => Some(DriveKind::Fixed),
+        DRIVE_REMOTE => Some(DriveKind::Network),
+        DRIVE_CDROM => Some(DriveKind::Optical),
+        DRIVE_RAMDISK => Some(DriveKind::RamDisk),
+        _ => Some(DriveKind::Unknown),
+    }
+}
+
+fn space(letter: u8) -> Option<Space> {
+    let root = root_of(letter);
+    let mut available_bytes = 0_u64;
+    let mut total_bytes = 0_u64;
+    let mut free_bytes = 0_u64;
+    // SAFETY: `root` is NUL-terminated and outlives the call. The three
+    // out-pointers refer to distinct, writable `u64` locals, which is the
+    // layout of the `ULARGE_INTEGER` the function writes.
+    let succeeded = unsafe {
+        GetDiskFreeSpaceExW(
+            root.as_ptr(),
+            &raw mut available_bytes,
+            &raw mut total_bytes,
+            &raw mut free_bytes,
+        )
+    };
+    (succeeded != 0).then_some(Space {
+        total_bytes,
+        free_bytes,
+        available_bytes,
+    })
+}
+
+/// The volume label and file system name, each `None` when empty, unknown or
+/// not valid UTF-16.
+fn names(letter: u8) -> (Option<String>, Option<String>) {
+    let root = root_of(letter);
+    let mut label = [0_u16; NAME_BUFFER];
+    let mut file_system = [0_u16; NAME_BUFFER];
+    // SAFETY: `root` is NUL-terminated and outlives the call. Both buffers
+    // are writable and their true lengths are passed, so the function cannot
+    // write past them. The three optional out-parameters are documented to
+    // accept NULL.
+    let succeeded = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            label.as_mut_ptr(),
+            NAME_BUFFER as u32,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            file_system.as_mut_ptr(),
+            NAME_BUFFER as u32,
+        )
+    };
+    if succeeded == 0 {
+        return (None, None);
+    }
+    (text_of(&label), text_of(&file_system))
+}
+
+/// `C:\` as a NUL-terminated UTF-16 string.
+fn root_of(letter: u8) -> [u16; 4] {
+    [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0]
+}
+
+/// Decodes a NUL-terminated UTF-16 buffer. Empty or invalid text is `None`.
+fn text_of(buffer: &[u16]) -> Option<String> {
+    let length = buffer.iter().position(|unit| *unit == 0)?;
+    if length == 0 {
+        return None;
+    }
+    String::from_utf16(&buffer[..length]).ok()
+}

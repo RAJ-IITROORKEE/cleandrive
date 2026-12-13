@@ -1,15 +1,19 @@
 # `cleandrive dev scan`
 
-Read-only. Finds development leftovers below one folder by folder name and reports each one's logical size as JSON. It never deletes, moves or changes anything, and it has no option that does.
+Read-only. Finds development leftovers below one folder by folder name, measures them, and gives each one a tier based on evidence. It never deletes, moves or changes anything, and it has no option that does.
 
 ```
-cleandrive dev scan <folder> --json [--depth N] [--max-entries N] [--workers N]
+cleandrive dev scan <folder> --json [options]
 ```
+
+`<folder>` may be a projects folder or a drive root such as `D:\`. Write a drive root without quotes: in `"D:\"` the closing backslash swallows the quote.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--json` | Required. The report is one JSON document on stdout. | |
 | `--depth N` | Folder levels searched below `<folder>`, 0 to 64. With 0 only the folders directly inside `<folder>` are looked at. | 8 |
+| `--inactive-days N` | Days without a file write before a project counts as idle, 1 to 36500. | 30 |
+| `--as-of SECONDS` | Measure ages from this moment, in seconds since 1970-01-01 UTC, instead of now. Makes a report repeatable. | now |
 | `--max-entries N` | The scan stops soon after N directory entries and reports `partial`. | 5,000,000 |
 | `--workers N` | Scanning threads, 1 to 64. | One per processor, up to 8 |
 | `--` | The next argument is the folder even if it starts with `-`. | |
@@ -23,16 +27,80 @@ cleandrive dev scan <folder> --json [--depth N] [--max-entries N] [--workers N]
 | 2 | The arguments are not valid. stdout is empty. |
 | 3 | The folder was refused. stdout is empty. |
 
-A folder is refused when it is missing, is not a folder, is a link or junction or lies below one, is not stored on the local disk, or is not on a lettered drive (network shares, device paths, `\\?\` paths, drive-relative `C:name` and alternate data streams). Diagnostics go to stderr and never repeat the argument.
+A folder is refused when it:
+
+- is missing or is not a folder;
+- is a link or junction, or lies below one;
+- is not stored on the local disk;
+- is on a network or optical drive, or on a drive letter that is not in use;
+- is written as a network share, a device path, a `\\?\` path, a drive-relative `C:name` or an alternate data stream;
+- is, or lies inside, a protected location (see below).
+
+Diagnostics go to stderr and never repeat the argument.
 
 ## What is scanned
 
-- Every folder is listed once. Sizes and attributes come from the listing; no file is opened.
+- Every folder is listed once. Sizes, attributes and last-write times come from the listing; no file is opened.
 - Links, junctions and every other reparse point are counted in `pruned.links` and never followed, including one whose name matches a rule.
 - Files and folders that are not stored locally, such as cloud placeholders, are counted in `pruned.not_local` and neither entered nor sized.
 - `.git`, `.svn` and `.hg` folders are counted in `pruned.version_control` and never entered.
+- Protected locations are counted in `pruned.protected` and never entered.
 - A folder whose name matches a rule becomes a target. Everything below it is added up, to any depth, and nothing inside it is matched again.
 - Exact rule names are case-sensitive. A file with a rule's name is not a target.
+
+## Protected locations
+
+A `node_modules` or `bin` folder inside an installed program is part of that program, not a leftover. These locations are therefore never searched, and a scan that starts inside one is refused:
+
+- at the top of any drive: `Windows`, `Windows.old`, `Program Files`, `Program Files (x86)`, `ProgramData`, `$Recycle.Bin`, `System Volume Information`, `Recovery`, `PerfLogs`, `MSOCache`, `Config.Msi`, `$WinREAgent`, `$Windows.~BT`, `$Windows.~WS`;
+- `AppData` directly inside a user profile (`<drive>:\Users\<name>\AppData`);
+- any folder marked both hidden and system, which is how Windows marks its own folders.
+
+The names are compared without regard to letter case and only count in these places. A folder called `Windows` deeper in a tree is an ordinary folder.
+
+## Tiers
+
+Each target gets `tier` 1 or 2, a `why` list, and the evidence behind it. A tier is a review priority. It is not permission to delete.
+
+**Tier 1** needs all three:
+
+1. **Regenerable by evidence.** The rule's category is `cache`, or it is `dependencies` or `build-output` and a matching manifest sits in the same folder as the target.
+2. **Idle.** No file in the target's project was written during the last `--inactive-days` days. The project is the folder that holds the target and everything below it, inside targets included.
+3. **Fully read.** The target and the whole project were read without an error, a depth limit or the entry limit cutting anything off.
+
+`why` is then `["regenerable","idle"]`.
+
+**Tier 2** is everything else. `why` lists what kept the target out of tier 1:
+
+| Code | Meaning |
+| --- | --- |
+| `review-rule` | The rule's category is `review`; the name alone says too little. |
+| `no-manifest` | No matching manifest beside a `dependencies` or `build-output` target. |
+| `active` | A file in the project was written within the idle period. |
+| `unknown-age` | No file was seen anywhere in the project, so its age is unknown. |
+| `incomplete-evidence` | Part of the target or the project was not read. |
+
+Manifests that count, compared without regard to letter case:
+
+| Target | Manifest in the same folder |
+| --- | --- |
+| `node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.output`, `.angular` | `package.json` |
+| `bower_components` | `bower.json` |
+| `.venv`, `venv` | `pyproject.toml`, `requirements.txt`, `Pipfile`, `setup.py` |
+| `vendor` | `go.mod`, `composer.json`, `Gemfile` |
+| `Pods` | `Podfile` |
+| `target` | `Cargo.toml`, `pom.xml`, `build.gradle`, `build.gradle.kts` |
+| `obj` | `*.csproj`, `*.fsproj`, `*.vbproj`, `*.sln` |
+| `DerivedData` | `Package.swift`, `Podfile` |
+| `dist`, `build`, `out`, `output` | Any of the above, or `CMakeLists.txt`, `Makefile` |
+
+What the evidence does not show:
+
+- **Idle is not unused.** Only file writes are seen. A project that is run or read but never written looks idle.
+- **Times can mislead.** A copied folder keeps its old write times, so a project copied yesterday can look idle for years.
+- **Activity is judged downwards.** A recent write counts for the folder that holds it and every folder above it, not for sibling folders. Sources kept outside the folder that holds the target are not seen.
+- **A manifest is not a guarantee.** It shows what the folder was probably built from. It does not show that the packages are still available or that the build still works.
+- **Version-control history is not read.** `.git` is never entered.
 
 ## Report
 
@@ -43,14 +111,16 @@ One top-level member per line, one target per line.
 | `schema` | 1 |
 | `status` | `complete`: every folder within the depth limit was read and every target fully measured. `partial`: something in `errors` is not zero, a target is incomplete, or the entry limit was reached. Totals then describe only what was seen. |
 | `root`, `max_depth`, `max_entries` | The absolute folder and the limits used. |
-| `totals` | `targets`, `logical_bytes`, `files` over the reported targets. |
-| `targets[]` | `path` (absolute), `size` (logical bytes of the files seen), `files`, `rule`, `complete`. Largest first; equal sizes in path order. |
+| `inactive_days`, `as_of_unix` | The idle period and the moment ages were measured from. |
+| `totals` | `targets`, `logical_bytes`, `files`, and the same split by tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
+| `targets[]` | `path` (absolute), `size` (logical bytes of the files seen), `files`, `rule`, `tier`, `why`, `idle_days` (whole days since the newest write in the project, or `null`), `manifest` (the manifest found, or `null`), `complete`. Largest first; equal sizes in path order. |
 | `rules` | Legend for the rules that matched: `category` (`dependencies`, `build-output`, `cache`, `review`), `description`, `regenerate`. |
+| `tiers` | One sentence for each tier. |
 | `visited` | `directories` listed and `entries` seen. |
-| `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `beyond_depth`. These do not make a report partial. |
+| `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `protected`, `beyond_depth`. These do not make a report partial. |
 | `errors` | `access_denied`, `disappeared`, `other`, `unrepresentable_paths` (a target path that is not valid Unicode is left out and counted here), `unvisited_directories` (left unread after the entry limit). |
 | `entry_limit_reached` | True when `--max-entries` stopped the scan. |
-| `caution` | A reminder that a name match is a candidate for review, not permission to delete. |
+| `caution` | A reminder of what a tier and a size do and do not mean. |
 
 `size` is a logical size: a hard-linked file counts once per name, and compressed or sparse files count at full length. It is not the space that removing the target would free.
 
@@ -59,10 +129,12 @@ One top-level member per line, one target per line.
 The target paths and sizes are identical on the benchmark fixtures. These behaviours changed on purpose:
 
 1. `--json` is required; there is no Markdown report and no suggested cleanup command.
-2. The report has no `groups`, `tier`, `id`, `desc`, `regen` or `removeSelf`. Rule details appear once in `rules` instead of in every target.
-3. `--depth 0` means 0. The legacy CLI silently treated 0 as 8.
-4. A folder is reported once. The legacy CLI listed it twice when two patterns matched its name.
-5. Links and placeholders are never followed or sized, and are counted.
-6. A folder that cannot be read makes the report `partial`. The legacy CLI reported such a folder as 0 bytes.
-7. A refused folder exits 3, and network, device and drive-relative paths are refused.
-8. Targets of equal size are ordered by path.
+2. The report has no `groups`, `id`, `desc`, `regen` or `removeSelf`. Rule details appear once in `rules` instead of in every target.
+3. `tier` means something else. The legacy tier came from the folder name alone. Here it comes from the evidence above, so a `node_modules` folder in an active project is tier 2.
+4. `--depth 0` means 0. The legacy CLI silently treated 0 as 8.
+5. A folder is reported once. The legacy CLI listed it twice when two patterns matched its name.
+6. Links and placeholders are never followed or sized, and are counted.
+7. Protected locations are never searched.
+8. A folder that cannot be read makes the report `partial`. The legacy CLI reported such a folder as 0 bytes.
+9. A refused folder exits 3, and network, device and drive-relative paths are refused.
+10. Targets of equal size are ordered by path.

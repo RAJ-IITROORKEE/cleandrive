@@ -1,24 +1,32 @@
 //! CleanDrive: read-only disk evidence for people and their agents.
 //!
-//! The Rust preview only reads directory listings. It has no command that
-//! deletes, moves or changes anything.
+//! The Rust preview only reads directory listings and volume facts. It has
+//! no command that deletes, moves or changes anything.
 //!
 //! Module owners:
 //! - `cli`: arguments, exit status, stdout and stderr.
 //! - `scope`: which folder may be scanned at all.
 //! - `entry`: what a directory entry is (file, folder, link, placeholder).
-//! - `rules`: which folder names are development leftovers.
-//! - `walk`: the bounded traversal.
-//! - `report`: the JSON document.
+//! - `rules`: which folder names are development leftovers, and which
+//!   locations are protected.
+//! - `manifest`: which files show that a project can rebuild a target.
+//! - `walk`: the bounded traversal and the evidence it notes on the way.
+//! - `tier`: turns that evidence into a review priority.
+//! - `report`: the JSON documents.
+//! - `volume`: drive kinds and free space. The only module that calls
+//!   Windows directly, and the only one allowed to use `unsafe`.
 
 #[cfg(not(windows))]
 compile_error!("the CleanDrive Rust preview currently supports Windows only");
 
 mod cli;
 mod entry;
+mod manifest;
 mod report;
 mod rules;
 mod scope;
+mod tier;
+mod volume;
 mod walk;
 
 use std::process::ExitCode;

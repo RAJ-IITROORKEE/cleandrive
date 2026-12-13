@@ -1,8 +1,15 @@
-//! Policy: which folder names mark development leftovers.
+//! Policy: which folder names mark development leftovers, and which
+//! locations belong to Windows or to installed software.
 //!
 //! A name match makes a folder a candidate for review. It is never proof that
 //! the folder can be removed: an installed tool may need its `node_modules`,
 //! and a folder called `bin` may hold hand-written scripts.
+
+use std::path::{Component, Path};
+
+use crate::manifest::ecosystem::{
+    ANY, BOWER, COCOAPODS, DOTNET, GO, JVM, NODE, NONE, PHP, PYTHON, RUBY, RUST, SWIFT,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -35,11 +42,15 @@ pub struct Rule {
     pub description: &'static str,
     /// How the folder usually comes back if it is removed.
     pub regenerate: &'static str,
+    /// Ecosystems whose manifest, found beside the folder, shows it can be
+    /// produced again. See `manifest::ecosystem`.
+    pub needs: u16,
 }
 
 const fn rule(
     id: &'static str,
     category: Category,
+    needs: u16,
     description: &'static str,
     regenerate: &'static str,
 ) -> Rule {
@@ -48,160 +59,52 @@ const fn rule(
         category,
         description,
         regenerate,
+        needs,
     }
 }
 
 use Category::{BuildOutput, Cache, Dependencies, Review};
 
 /// Folder names matched exactly and case-sensitively.
+#[rustfmt::skip]
 static EXACT: [Rule; 37] = [
-    rule(
-        "node_modules",
-        Dependencies,
-        "Node.js dependencies",
-        "npm/pnpm/yarn install",
-    ),
-    rule(
-        "bower_components",
-        Dependencies,
-        "Bower dependencies",
-        "bower install",
-    ),
-    rule(
-        "vendor",
-        Dependencies,
-        "Vendored dependencies (Go/PHP/Ruby)",
-        "go mod / composer / bundle install",
-    ),
-    rule(
-        "Pods",
-        Dependencies,
-        "CocoaPods dependencies",
-        "pod install",
-    ),
-    rule(
-        ".venv",
-        Dependencies,
-        "Python virtualenv",
-        "python -m venv .venv && pip install -r requirements.txt",
-    ),
-    rule(
-        "venv",
-        Dependencies,
-        "Python virtualenv",
-        "python -m venv venv",
-    ),
-    rule(
-        "dist",
-        BuildOutput,
-        "Compiler/bundler output",
-        "build command",
-    ),
-    rule("build", BuildOutput, "Build output", "build command"),
-    rule("out", BuildOutput, "Build/export output", "build command"),
-    rule("output", BuildOutput, "Build output", "build command"),
-    rule(".next", BuildOutput, "Next.js build output", "next build"),
-    rule(".nuxt", BuildOutput, "Nuxt build output", "nuxt build"),
-    rule(".svelte-kit", BuildOutput, "SvelteKit output", "vite build"),
-    rule(".output", BuildOutput, "Nuxt/Nitro output", "build command"),
-    rule(".angular", BuildOutput, "Angular build cache", "ng build"),
-    rule(
-        "target",
-        BuildOutput,
-        "Rust/JVM build output",
-        "cargo build / mvn package",
-    ),
-    rule(
-        "obj",
-        BuildOutput,
-        ".NET intermediate output",
-        "dotnet build",
-    ),
-    rule(
-        "DerivedData",
-        BuildOutput,
-        "Xcode build products",
-        "xcodebuild",
-    ),
-    rule(".turbo", Cache, "Turborepo cache", "auto on next run"),
-    rule(".parcel-cache", Cache, "Parcel cache", "auto on next run"),
-    rule(".vite", Cache, "Vite cache", "auto on next run"),
-    rule(
-        ".eslintcache",
-        Cache,
-        "ESLint cache dir",
-        "auto on next run",
-    ),
-    rule(
-        "coverage",
-        Cache,
-        "Test coverage reports",
-        "test with coverage",
-    ),
-    rule(
-        ".nyc_output",
-        Cache,
-        "nyc coverage data",
-        "test with coverage",
-    ),
-    rule(
-        "__pycache__",
-        Cache,
-        "Python bytecode cache",
-        "auto on next run",
-    ),
-    rule(".pytest_cache", Cache, "pytest cache", "auto on next run"),
-    rule(".mypy_cache", Cache, "mypy cache", "auto on next run"),
-    rule(".ruff_cache", Cache, "Ruff cache", "auto on next run"),
-    rule(".gradle", Cache, "Gradle build cache", "auto on next build"),
-    rule(
-        "bin",
-        Review,
-        ".NET output OR hand-written scripts - verify first",
-        "dotnet build (if build output)",
-    ),
-    rule(
-        ".cache",
-        Review,
-        "Tool cache dir (webpack/babel/...)",
-        "auto on next run",
-    ),
-    rule(
-        ".vercel",
-        Review,
-        "Vercel CLI link/deploy metadata",
-        "vercel link",
-    ),
-    rule(
-        ".serverless",
-        Review,
-        "Serverless Framework packaging state",
-        "serverless deploy",
-    ),
-    rule(
-        "artifacts",
-        Review,
-        "Build artifacts store (project-specific)",
-        "project build pipeline",
-    ),
-    rule(
-        "tmp",
-        Review,
-        "Project temp dir (check it is not in use)",
-        "auto",
-    ),
-    rule(
-        "temp",
-        Review,
-        "Project temp dir (check it is not in use)",
-        "auto",
-    ),
-    rule(
-        "logs",
-        Review,
-        "Project log dir (usually safe to trim)",
-        "auto",
-    ),
+    rule("node_modules", Dependencies, NODE, "Node.js dependencies", "npm/pnpm/yarn install"),
+    rule("bower_components", Dependencies, BOWER, "Bower dependencies", "bower install"),
+    rule("vendor", Dependencies, GO | PHP | RUBY, "Vendored dependencies (Go/PHP/Ruby)", "go mod / composer / bundle install"),
+    rule("Pods", Dependencies, COCOAPODS, "CocoaPods dependencies", "pod install"),
+    rule(".venv", Dependencies, PYTHON, "Python virtualenv", "python -m venv .venv && pip install -r requirements.txt"),
+    rule("venv", Dependencies, PYTHON, "Python virtualenv", "python -m venv venv"),
+    rule("dist", BuildOutput, ANY, "Compiler/bundler output", "build command"),
+    rule("build", BuildOutput, ANY, "Build output", "build command"),
+    rule("out", BuildOutput, ANY, "Build/export output", "build command"),
+    rule("output", BuildOutput, ANY, "Build output", "build command"),
+    rule(".next", BuildOutput, NODE, "Next.js build output", "next build"),
+    rule(".nuxt", BuildOutput, NODE, "Nuxt build output", "nuxt build"),
+    rule(".svelte-kit", BuildOutput, NODE, "SvelteKit output", "vite build"),
+    rule(".output", BuildOutput, NODE, "Nuxt/Nitro output", "build command"),
+    rule(".angular", BuildOutput, NODE, "Angular build cache", "ng build"),
+    rule("target", BuildOutput, RUST | JVM, "Rust/JVM build output", "cargo build / mvn package"),
+    rule("obj", BuildOutput, DOTNET, ".NET intermediate output", "dotnet build"),
+    rule("DerivedData", BuildOutput, SWIFT | COCOAPODS, "Xcode build products", "xcodebuild"),
+    rule(".turbo", Cache, NONE, "Turborepo cache", "auto on next run"),
+    rule(".parcel-cache", Cache, NONE, "Parcel cache", "auto on next run"),
+    rule(".vite", Cache, NONE, "Vite cache", "auto on next run"),
+    rule(".eslintcache", Cache, NONE, "ESLint cache dir", "auto on next run"),
+    rule("coverage", Cache, NONE, "Test coverage reports", "test with coverage"),
+    rule(".nyc_output", Cache, NONE, "nyc coverage data", "test with coverage"),
+    rule("__pycache__", Cache, NONE, "Python bytecode cache", "auto on next run"),
+    rule(".pytest_cache", Cache, NONE, "pytest cache", "auto on next run"),
+    rule(".mypy_cache", Cache, NONE, "mypy cache", "auto on next run"),
+    rule(".ruff_cache", Cache, NONE, "Ruff cache", "auto on next run"),
+    rule(".gradle", Cache, NONE, "Gradle build cache", "auto on next build"),
+    rule("bin", Review, NONE, ".NET output OR hand-written scripts - verify first", "dotnet build (if build output)"),
+    rule(".cache", Review, NONE, "Tool cache dir (webpack/babel/...)", "auto on next run"),
+    rule(".vercel", Review, NONE, "Vercel CLI link/deploy metadata", "vercel link"),
+    rule(".serverless", Review, NONE, "Serverless Framework packaging state", "serverless deploy"),
+    rule("artifacts", Review, NONE, "Build artifacts store (project-specific)", "project build pipeline"),
+    rule("tmp", Review, NONE, "Project temp dir (check it is not in use)", "auto"),
+    rule("temp", Review, NONE, "Project temp dir (check it is not in use)", "auto"),
+    rule("logs", Review, NONE, "Project log dir (usually safe to trim)", "auto"),
 ];
 
 /// `.next-local`, `.next_build-check`: a Next.js build folder that is not the
@@ -209,6 +112,7 @@ static EXACT: [Rule; 37] = [
 static NEXT_VARIANT: Rule = rule(
     "next-variant",
     Review,
+    NONE,
     "Orphaned Next.js build variant",
     "next build",
 );
@@ -218,6 +122,7 @@ static NEXT_VARIANT: Rule = rule(
 static STALE_CLONE: Rule = rule(
     "stale-clone",
     Review,
+    NONE,
     "Possible stale deploy/backup clone - verify first",
     "re-clone / re-deploy",
 );
@@ -272,4 +177,94 @@ fn is_stale_clone(name: &str) -> bool {
                 tail.is_empty() || (matches!(tail[0], b'-' | b'_' | b'.') && tail.len() > 1)
             })
         })
+}
+
+// ------------------------------------------------------ protected locations
+
+/// Folders at the top of a drive that belong to Windows or hold installed
+/// software. A `node_modules` or `bin` inside them is part of a program, not
+/// a leftover, so they are never searched.
+const PROTECTED_AT_DRIVE_ROOT: [&str; 14] = [
+    "Windows",
+    "Windows.old",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "$Recycle.Bin",
+    "System Volume Information",
+    "Recovery",
+    "PerfLogs",
+    "MSOCache",
+    "Config.Msi",
+    "$WinREAgent",
+    "$Windows.~BT",
+    "$Windows.~WS",
+];
+
+/// Inside a user profile, `AppData` holds installed tools, their settings
+/// and their data.
+const PROTECTED_IN_USER_PROFILE: &str = "AppData";
+
+const USER_PROFILES: &str = "Users";
+
+/// Where a folder sits, as far as protection is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The root folder of a drive, such as `C:\`.
+    DriveRoot,
+    /// A user's profile folder, such as `C:\Users\name`.
+    UserProfile,
+    Elsewhere,
+}
+
+impl Place {
+    /// Classifies an absolute folder path by its text alone.
+    pub fn of(folder: &Path) -> Place {
+        let Some(parent) = folder.parent() else {
+            return Place::DriveRoot;
+        };
+        let parent_is_users = parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(USER_PROFILES));
+        let users_is_at_root = parent
+            .parent()
+            .is_some_and(|drive| drive.parent().is_none());
+        if parent_is_users && users_is_at_root {
+            Place::UserProfile
+        } else {
+            Place::Elsewhere
+        }
+    }
+}
+
+/// Whether a folder called `name`, found inside a folder at `place`, is
+/// protected. Windows names are case-insensitive.
+pub fn is_protected_child(place: Place, name: &str) -> bool {
+    match place {
+        Place::DriveRoot => PROTECTED_AT_DRIVE_ROOT
+            .iter()
+            .any(|protected| name.eq_ignore_ascii_case(protected)),
+        Place::UserProfile => name.eq_ignore_ascii_case(PROTECTED_IN_USER_PROFILE),
+        Place::Elsewhere => false,
+    }
+}
+
+/// Whether an absolute path is a protected folder or lies inside one.
+pub fn is_protected_path(absolute: &Path) -> bool {
+    let names: Vec<&str> = absolute
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_str().unwrap_or("")),
+            _ => None,
+        })
+        .collect();
+    match names.as_slice() {
+        [first, ..] if is_protected_child(Place::DriveRoot, first) => true,
+        [users, _, third, ..] => {
+            users.eq_ignore_ascii_case(USER_PROFILES)
+                && is_protected_child(Place::UserProfile, third)
+        }
+        _ => false,
+    }
 }

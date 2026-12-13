@@ -127,7 +127,7 @@ fn targets_are_largest_first_with_a_legend_for_the_rules_used() {
         report
             .get("caution")
             .as_str()
-            .contains("not proof that removing it is safe")
+            .contains("not proof that removing a target is safe")
     );
 }
 
@@ -290,6 +290,9 @@ fn the_report_is_identical_for_any_number_of_workers() {
             OsStr::new("--json"),
             OsStr::new("--workers"),
             OsStr::new(workers),
+            // Two runs are compared byte for byte, so the clock is pinned.
+            OsStr::new("--as-of"),
+            OsStr::new("2000000000"),
         ])
     };
     let single = scan("1");

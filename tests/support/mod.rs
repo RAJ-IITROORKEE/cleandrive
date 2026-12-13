@@ -9,7 +9,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // ---------------------------------------------------------------- fixtures
 
@@ -75,6 +76,57 @@ impl Fixture {
         DenyGuard { path }
     }
 
+    /// Sets the last-write time of one file to `days` days ago.
+    pub fn age(&self, relative: &str, days: u64) {
+        set_age(&self.path(relative), days);
+    }
+
+    /// Sets the last-write time of every file in the fixture to `days` days ago.
+    pub fn age_all(&self, days: u64) {
+        let mut pending = vec![self.root.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in fs::read_dir(&folder).expect("a fixture folder should be listable") {
+                let entry = entry.expect("a fixture entry should be readable");
+                let kind = entry.file_type().expect("a fixture entry kind");
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if kind.is_file() {
+                    set_age(&entry.path(), days);
+                }
+            }
+        }
+    }
+
+    /// Marks a folder hidden and system, as Windows marks its own folders,
+    /// until the returned guard is dropped.
+    pub fn mark_os_owned(&self, relative: &str) -> OsOwnedGuard {
+        let path = self.path(relative);
+        let output = Command::new("attrib")
+            .args(["+s", "+h"])
+            .arg(&path)
+            .output()
+            .expect("attrib should start");
+        assert!(output.status.success(), "attrib +s +h failed: {output:?}");
+        OsOwnedGuard { path }
+    }
+
+    /// Maps an unused drive letter onto the fixture root with `subst`, so a
+    /// drive-root scan can run on a generated tree. The mapping lasts until
+    /// the returned guard is dropped.
+    pub fn as_drive(&self) -> MappedDrive {
+        let lock = lock_drive_letters();
+        let letter = unused_drive_letter();
+        let output = Command::new("subst")
+            .arg(format!("{letter}:"))
+            .arg(&self.root)
+            .output()
+            .expect("subst should start");
+        assert!(output.status.success(), "subst failed: {output:?}");
+        MappedDrive {
+            letter,
+            _lock: lock,
+        }
+    }
     /// Removes a junction itself, leaving its destination alone.
     pub fn remove_junction(&self, link: &str) {
         fs::remove_dir(self.path(link)).expect("a junction should be removable");
@@ -134,6 +186,72 @@ impl Drop for DenyGuard {
     }
 }
 
+/// Removes the hidden and system marks when dropped.
+pub struct OsOwnedGuard {
+    path: PathBuf,
+}
+
+impl Drop for OsOwnedGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("attrib")
+            .args(["-s", "-h"])
+            .arg(&self.path)
+            .output();
+    }
+}
+
+/// A drive letter mapped onto a fixture. Unmapped when dropped.
+pub struct MappedDrive {
+    letter: char,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl MappedDrive {
+    /// The drive root, such as `X:\`.
+    pub fn root(&self) -> PathBuf {
+        PathBuf::from(format!("{}:\\", self.letter))
+    }
+
+    /// Absolute path of a `/`-separated path on the mapped drive.
+    pub fn path(&self, relative: &str) -> PathBuf {
+        relative
+            .split('/')
+            .fold(self.root(), |path, part| path.join(part))
+    }
+}
+
+impl Drop for MappedDrive {
+    fn drop(&mut self) {
+        let _ = Command::new("subst")
+            .arg(format!("{}:", self.letter))
+            .arg("/D")
+            .output();
+    }
+}
+
+static DRIVE_LETTERS: Mutex<()> = Mutex::new(());
+
+/// Held while a test depends on which drive letters are in use, so that two
+/// tests running side by side cannot pick the same spare letter.
+pub fn lock_drive_letters() -> MutexGuard<'static, ()> {
+    DRIVE_LETTERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// A drive letter that no drive is using, searched from `Z` downwards.
+pub fn unused_drive_letter() -> char {
+    ('G'..='Z')
+        .rev()
+        .find(|letter| !Path::new(&format!("{letter}:\\")).exists())
+        .expect("an unused drive letter")
+}
+
+fn set_age(path: &Path, days: u64) {
+    let written = SystemTime::now() - Duration::from_secs(days * 86_400);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(written))
+        .expect("a fixture file's last-write time should be settable");
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -197,7 +315,13 @@ pub fn dev_scan(root: &Path, options: &[&str]) -> Value {
 
 /// The report's targets as `relative/path -> size`, relative to `root`.
 pub fn target_sizes(report: &Value, root: &Path) -> BTreeMap<String, u64> {
-    let prefix = format!("{}\\", root.to_str().expect("a Unicode fixture root"));
+    let root = root.to_str().expect("a Unicode fixture root");
+    // A drive root such as `X:\` already ends with a separator.
+    let prefix = if root.ends_with('\\') {
+        root.to_string()
+    } else {
+        format!("{root}\\")
+    };
     report
         .get("targets")
         .as_list()

@@ -9,9 +9,11 @@ use std::num::NonZero;
 use std::process::ExitCode;
 use std::slice;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::tier::Clock;
 use crate::walk::Limits;
-use crate::{report, scope, walk};
+use crate::{report, scope, volume, walk};
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
 
@@ -19,20 +21,34 @@ const USAGE: &str = "\
 CleanDrive (read-only preview)
 
 Usage:
-  cleandrive dev scan <folder> --json [--depth N] [--max-entries N] [--workers N]
+  cleandrive volumes --json
+  cleandrive dev scan <folder> --json [options]
   cleandrive --version
   cleandrive --help
 
+volumes
+  Lists every drive letter with its kind. Fixed drives also get their label,
+  file system, total, free and available bytes, and a low-space flag.
+
 dev scan
   Finds development leftovers (dependency folders, build output, caches) below
-  <folder> by folder name and reports each one's logical size as JSON.
-  A match is a candidate for review, not proof that removing it is safe.
+  <folder> by folder name and reports each one's logical size and tier.
+  <folder> may be a drive root such as D:\\. Windows, Program Files,
+  ProgramData and AppData are never searched.
 
-  --json            Required. The report is one JSON document on stdout.
-  --depth N         Folder levels searched below <folder>, 0 to 64 (default 8).
-  --max-entries N   Stop soon after N directory entries (default 5000000).
-  --workers N       Scanning threads, 1 to 64 (default: one per processor, up to 8).
-  --                Treat the next argument as <folder> even if it starts with '-'.
+  Tier 1: regenerable by evidence, idle, and fully read.
+  Tier 2: needs a person's review; the report says why.
+  A tier is a review priority, not proof that removing a target is safe.
+
+  --json              Required. The report is one JSON document on stdout.
+  --depth N           Folder levels searched below <folder>, 0 to 64 (default 8).
+  --inactive-days N   Days without a write before a project counts as idle,
+                      1 to 36500 (default 30).
+  --as-of SECONDS     Measure ages from this moment, in seconds since
+                      1970-01-01 UTC, instead of now. For repeatable reports.
+  --max-entries N     Stop soon after N directory entries (default 5000000).
+  --workers N         Scanning threads, 1 to 64 (default: one per processor, up to 8).
+  --                  Treat the next argument as <folder> even if it starts with '-'.
 
   Links, junctions and cloud placeholders are counted and never followed.
   .git, .svn and .hg folders are never entered.
@@ -41,7 +57,8 @@ Exit status
   0  A report was written. Its \"status\" is \"complete\" or \"partial\".
   1  The report could not be written.
   2  The arguments are not valid.
-  3  The folder was refused: missing, not a folder, a link, or not on a local drive.
+  3  The folder was refused: missing, not a folder, a link, protected, or not
+     on a local drive.
 
 This preview never deletes or changes files.";
 
@@ -55,18 +72,32 @@ const MAX_DEPTH: u64 = 64;
 const DEFAULT_MAX_ENTRIES: u64 = 5_000_000;
 const DEFAULT_WORKER_CAP: usize = 8;
 const MAX_WORKERS: u64 = 64;
+const DEFAULT_INACTIVE_DAYS: u64 = 30;
+const MAX_INACTIVE_DAYS: u64 = 36_500;
+/// 3000-01-01 UTC. Keeps every later calculation far from overflow.
+const MAX_AS_OF_UNIX: u64 = 32_503_680_000;
 
 enum Request {
     Version,
     Help,
-    DevScan { folder: OsString, limits: Limits },
+    Volumes,
+    DevScan(DevScan),
+}
+
+struct DevScan {
+    folder: OsString,
+    limits: Limits,
+    inactive_days: u64,
+    /// `None` means the current time.
+    as_of_unix: Option<u64>,
 }
 
 pub fn run(arguments: Vec<OsString>) -> ExitCode {
     match parse(&arguments) {
         Ok(Request::Version) => answer(VERSION_LINE),
         Ok(Request::Help) => answer(USAGE),
-        Ok(Request::DevScan { folder, limits }) => dev_scan(&folder, &limits),
+        Ok(Request::Volumes) => write_stdout(report::volumes(&volume::list()).as_bytes()),
+        Ok(Request::DevScan(request)) => dev_scan(&request),
         Err(reason) => {
             diagnose(&format!("error: {reason}\n\n{USAGE}"));
             ExitCode::from(EXIT_USAGE)
@@ -80,17 +111,23 @@ fn parse(arguments: &[OsString]) -> Result<Request, &'static str> {
         [] => Err("no arguments given"),
         [Some("--version" | "-V")] => Ok(Request::Version),
         [Some("--help" | "-h")] => Ok(Request::Help),
-        [Some("dev"), Some("scan"), ..] => parse_dev_scan(&arguments[2..]),
+        [Some("volumes"), Some("--json")] => Ok(Request::Volumes),
+        [Some("volumes"), ..] => {
+            Err("volumes needs --json and nothing else; it is the only output format")
+        }
+        [Some("dev"), Some("scan"), ..] => parse_dev_scan(&arguments[2..]).map(Request::DevScan),
         _ => Err("unsupported arguments"),
     }
 }
 
-fn parse_dev_scan(arguments: &[OsString]) -> Result<Request, &'static str> {
+fn parse_dev_scan(arguments: &[OsString]) -> Result<DevScan, &'static str> {
     let mut folder: Option<&OsString> = None;
     let mut json = false;
     let mut depth: Option<u64> = None;
     let mut max_entries: Option<u64> = None;
     let mut workers: Option<u64> = None;
+    let mut inactive_days: Option<u64> = None;
+    let mut as_of_unix: Option<u64> = None;
     let mut options_ended = false;
 
     let mut remaining = arguments.iter();
@@ -112,27 +149,31 @@ fn parse_dev_scan(arguments: &[OsString]) -> Result<Request, &'static str> {
                 }
                 json = true;
             }
-            Some("--depth") => {
-                let value = whole_number(&mut remaining, 0, MAX_DEPTH)
-                    .ok_or("--depth needs a whole number from 0 to 64")?;
-                if depth.replace(value).is_some() {
-                    return Err("--depth was given twice");
-                }
-            }
-            Some("--max-entries") => {
-                let value = whole_number(&mut remaining, 1, u64::MAX)
-                    .ok_or("--max-entries needs a whole number of at least 1")?;
-                if max_entries.replace(value).is_some() {
-                    return Err("--max-entries was given twice");
-                }
-            }
-            Some("--workers") => {
-                let value = whole_number(&mut remaining, 1, MAX_WORKERS)
-                    .ok_or("--workers needs a whole number from 1 to 64")?;
-                if workers.replace(value).is_some() {
-                    return Err("--workers was given twice");
-                }
-            }
+            Some("--depth") => set_once(
+                &mut depth,
+                whole_number(&mut remaining, 0, MAX_DEPTH),
+                "--depth needs a whole number from 0 to 64, once",
+            )?,
+            Some("--max-entries") => set_once(
+                &mut max_entries,
+                whole_number(&mut remaining, 1, u64::MAX),
+                "--max-entries needs a whole number of at least 1, once",
+            )?,
+            Some("--workers") => set_once(
+                &mut workers,
+                whole_number(&mut remaining, 1, MAX_WORKERS),
+                "--workers needs a whole number from 1 to 64, once",
+            )?,
+            Some("--inactive-days") => set_once(
+                &mut inactive_days,
+                whole_number(&mut remaining, 1, MAX_INACTIVE_DAYS),
+                "--inactive-days needs a whole number from 1 to 36500, once",
+            )?,
+            Some("--as-of") => set_once(
+                &mut as_of_unix,
+                whole_number(&mut remaining, 0, MAX_AS_OF_UNIX),
+                "--as-of needs whole seconds since 1970-01-01, up to the year 3000, once",
+            )?,
             Some(_) => return Err("unknown option for dev scan"),
         }
     }
@@ -142,17 +183,35 @@ fn parse_dev_scan(arguments: &[OsString]) -> Result<Request, &'static str> {
         return Err("dev scan needs --json; it is the only output format in this preview");
     }
 
-    Ok(Request::DevScan {
+    Ok(DevScan {
         folder: folder.clone(),
         limits: Limits {
-            max_depth: depth.map_or(DEFAULT_DEPTH, |value| {
-                u32::try_from(value).unwrap_or(DEFAULT_DEPTH)
-            }),
+            max_depth: depth
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(DEFAULT_DEPTH),
             max_entries: max_entries.unwrap_or(DEFAULT_MAX_ENTRIES),
             workers: workers
-                .map_or_else(default_workers, |value| usize::try_from(value).unwrap_or(1)),
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or_else(default_workers),
         },
+        inactive_days: inactive_days.unwrap_or(DEFAULT_INACTIVE_DAYS),
+        as_of_unix,
     })
+}
+
+/// Stores an option's value, refusing a missing, invalid or repeated one.
+fn set_once(
+    slot: &mut Option<u64>,
+    value: Option<u64>,
+    problem: &'static str,
+) -> Result<(), &'static str> {
+    match (slot.is_some(), value) {
+        (false, Some(value)) => {
+            *slot = Some(value);
+            Ok(())
+        }
+        _ => Err(problem),
+    }
 }
 
 /// Reads the value after an option: decimal digits only, within the range.
@@ -171,8 +230,16 @@ fn default_workers() -> usize {
         .min(DEFAULT_WORKER_CAP)
 }
 
-fn dev_scan(folder: &OsString, limits: &Limits) -> ExitCode {
-    let root = match scope::resolve_root(folder) {
+fn now_unix() -> u64 {
+    // A clock set before 1970 makes every file look freshly written, which
+    // keeps targets out of tier 1 instead of putting them there by mistake.
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+fn dev_scan(request: &DevScan) -> ExitCode {
+    let root = match scope::resolve_root(&request.folder) {
         Ok(root) => root,
         Err(refusal) => {
             diagnose(&format!("error: folder refused: {}", refusal.reason()));
@@ -185,8 +252,12 @@ fn dev_scan(folder: &OsString, limits: &Limits) -> ExitCode {
         return ExitCode::from(EXIT_FOLDER_REFUSED);
     };
 
-    let outcome = walk::scan(&root, limits);
-    let document = report::dev_scan(root_text, limits, outcome);
+    let clock = Clock {
+        as_of_unix: request.as_of_unix.unwrap_or_else(now_unix),
+        inactive_days: request.inactive_days,
+    };
+    let outcome = walk::scan(&root, &request.limits);
+    let document = report::dev_scan(root_text, &request.limits, &clock, outcome);
     write_stdout(document.as_bytes())
 }
 

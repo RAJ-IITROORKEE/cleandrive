@@ -1,60 +1,77 @@
 # CleanDrive
 
-> **Early preview, unfinished.** One read-only command exists so far, on Windows only. There are no releases or installers; you build it from source. Commands and the report format will change. See [What is not built yet](#what-is-not-built-yet).
+> **Early preview, unfinished.** Two read-only commands exist so far, on Windows only. There are no releases or installers; you build it from source. Commands and the report format will change. See [What is not built yet](#what-is-not-built-yet).
 
 **Read-only disk evidence for people and their AI agents.**
 
-Long agent-driven development sessions fill a small SSD with dependency folders, build output and caches. CleanDrive finds them, measures them, and reports what it saw as JSON that a person or an agent (Claude Code, Codex, OpenCode and others) can reason about. It reports; it does not decide, and it does not delete.
+Long agent-driven development sessions fill a small SSD with dependency folders, build output and caches. CleanDrive shows how full each drive is, finds those leftovers, measures them, and ranks them by evidence into two review tiers. The report is JSON that a person or an agent (Claude Code, Codex, OpenCode and others) can reason about. It reports; it does not decide, and it does not delete.
 
 ## What works today
 
-One command:
+**How full is each drive?**
+
+```powershell
+cleandrive volumes --json
+```
+
+**What is a projects folder, or a whole drive, wasting space on?**
 
 ```powershell
 cleandrive dev scan "C:\work\projects" --json
+cleandrive dev scan D:\ --json
 ```
 
-It searches a projects folder for development leftovers by folder name (`node_modules`, `dist`, `target`, `.venv`, `__pycache__` and about 35 more) and reports each one's size. A shortened example of the report:
+`dev scan` searches for development leftovers by folder name (`node_modules`, `dist`, `target`, `.venv`, `__pycache__` and about 35 more), reports each one's size, and gives it a tier:
+
+- **Tier 1:** regenerable by evidence (a cache, or a manifest such as `package.json` sits beside it), no file in its project written for 30 days, and fully read.
+- **Tier 2:** everything else, with the reason: the project is active, no manifest was found, the folder name alone says too little, or part of it could not be read.
+
+A shortened example of the report:
 
 ```json
 {"schema":1,"command":"dev scan","status":"complete",
-"root":"C:\\work\\projects","max_depth":8,"max_entries":5000000,
-"totals":{"targets":2,"logical_bytes":5724,"files":4},
+"root":"C:\\work\\projects","max_depth":8,"max_entries":5000000,"inactive_days":30,"as_of_unix":1797000000,
+"totals":{"targets":2,"logical_bytes":5724,"files":4,"tier1_targets":1,"tier1_bytes":4096,"tier2_targets":1,"tier2_bytes":1628},
 "targets":[
-{"path":"C:\\work\\projects\\shop\\node_modules","size":4096,"files":2,"rule":"node_modules","complete":true},
-{"path":"C:\\work\\projects\\shop\\dist","size":1628,"files":2,"rule":"dist","complete":true}
+{"path":"C:\\work\\projects\\old-shop\\node_modules","size":4096,"files":2,"rule":"node_modules","tier":1,"why":["regenerable","idle"],"idle_days":212,"manifest":"package.json","complete":true},
+{"path":"C:\\work\\projects\\new-site\\dist","size":1628,"files":2,"rule":"dist","tier":2,"why":["active"],"idle_days":0,"manifest":"package.json","complete":true}
 ],
 "rules":{
 "node_modules":{"category":"dependencies","description":"Node.js dependencies","regenerate":"npm/pnpm/yarn install"},
 "dist":{"category":"build-output","description":"Compiler/bundler output","regenerate":"build command"}
 },
-"visited":{"directories":9,"entries":14},
-"pruned":{"links":0,"not_local":0,"version_control":1,"beyond_depth":0},
+"tiers":{"1":"Regenerable by evidence ...","2":"Needs a person's review. ..."},
+"visited":{"directories":14,"entries":23},
+"pruned":{"links":0,"not_local":0,"version_control":2,"protected":0,"beyond_depth":0},
 "errors":{"access_denied":0,"disappeared":0,"other":0,"unrepresentable_paths":0,"unvisited_directories":0},
 "entry_limit_reached":false,
-"caution":"Targets are matched by folder name only. ..."}
+"caution":"Targets are matched by folder name. A tier is a review priority ..."}
 ```
 
-Options, exit statuses and every report field are described in [docs/dev-scan.md](docs/dev-scan.md).
+Options, exit statuses, every report field and the exact tier rules are in [docs/dev-scan.md](docs/dev-scan.md) and [docs/volumes.md](docs/volumes.md).
 
 ## Safety
 
 - **Read-only.** There is no command that deletes, moves or changes a file, and no option that turns one on.
+- **A tier is a review priority, not a verdict.** Tier 1 means the evidence points to "regenerable and idle". Idle means no file was written, not that the project is unused, and a copied folder keeps its old dates.
+- **Windows and installed software are never searched.** `Windows`, `Program Files`, `ProgramData`, each user's `AppData`, the Recycle Bin and similar locations are skipped and counted, because a `node_modules` inside an installed program is part of that program.
 - **Links are never followed.** Symbolic links, junctions and other reparse points are counted and skipped, including one whose name matches a rule.
 - **Cloud placeholders are left alone.** Files that are not stored on the local disk are counted and neither opened nor sized.
 - **Version control is protected.** `.git`, `.svn` and `.hg` folders are never entered.
 - **Honest about gaps.** If a folder cannot be read or a limit is reached, the report says `partial` and counts what was missed, instead of reporting a smaller number as if it were complete.
-- **A match is a candidate, not a verdict.** Folders are matched by name. An installed tool may need its `node_modules`; a folder called `bin` may hold hand-written scripts.
-- **Refuses unclear scan roots.** Network paths, device paths, and any folder that is a link or lies below one are refused.
+- **Refuses unclear scan roots.** Network and optical drives, device paths, and any folder that is a link or lies below one are refused.
 
 ## What is not built yet
 
 | Planned | Status |
 | --- | --- |
-| Free space per drive | Not started |
-| Whole-drive and whole-computer usage view | Not started. A drive root is accepted by `dev scan` but has no test yet |
-| Ranking by evidence: regenerable and inactive (tier 1) against needs review (tier 2) | Not started. Today every match is reported as a candidate without a tier |
+| Free space per drive | Done: `volumes` |
+| Scanning a whole drive for development leftovers | Done: `dev scan` on a drive root, tested on a generated drive, not yet on real ones |
+| Evidence-based tiers | First version done: manifest beside the target and days since the last file write |
+| A general "biggest folders and files" view of a drive | Not started |
+| Known cache locations (npm, pip, cargo, browsers, agent caches) | Not started |
 | An exact, read-only cleanup plan the user can review | Not started |
+| Testing the skill with real agents | Not started |
 | Releases, installers, a `PATH` entry | Not started |
 | macOS and Linux | Not started. The Rust code compiles on Windows only |
 | Deleting anything | Deliberately absent. If it is ever added, it will be a separate, explicitly approved step |
@@ -70,7 +87,7 @@ cargo build --release
 .\target\release\cleandrive.exe --version
 ```
 
-The result is one executable of about 270 KiB with no third-party crates and no runtime to install. Copy it to a folder on your `PATH` to call it as `cleandrive`.
+The result is one executable of about 280 KiB with no third-party crates and no runtime to install. Copy it to a folder on your `PATH` to call it as `cleandrive`.
 
 Checks used during development:
 
@@ -80,17 +97,17 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The tests build small throwaway folder trees under `target\tmp`, run the real executable on them, and check its output, exit status and that the tree was left unchanged.
+The tests build small throwaway folder trees under `target\tmp`, run the real executable on them, and check its output, exit status and that the tree was left unchanged. Drive-root behaviour is tested by mapping a spare drive letter onto such a tree with `subst`, never by scanning a real drive.
 
 ## Use with an agent
 
-[skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) that tells an agent how to run the scan and how to present the result without overstating it. It needs the `cleandrive` executable on `PATH`.
+[skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) that tells an agent how to run the commands and how to present the result without overstating it. It needs the `cleandrive` executable on `PATH`.
 
 ```powershell
 npx skills add RAJ-IITROORKEE/cleandrive
 ```
 
-Like the CLI, the skill is a preview. It only reads and reports.
+Like the CLI, the skill is a preview. It only reads and reports, and it has not yet been tested with real agents.
 
 ## Measurements so far
 
@@ -106,6 +123,7 @@ Read these with care:
 - About 21 ms of each Rust figure is Windows starting the process; `cleandrive --version` alone takes that long.
 - The legacy memory figure covers its main process only and leaves out the `robocopy` processes it starts.
 - On a larger generated tree (53,400 files) the Rust scan took 175 ms with one thread and 64 ms with eight, at 4.1 to 5.0 MiB peak memory.
+- The figures were taken before the tiers were added. Timed alternately against that earlier build, the current one is within 1 percent on every workload.
 - These are small synthetic trees on one machine, not a claim about your disk.
 
 The method, the fixtures and the commands to repeat this are in [benchmarks/README.md](benchmarks/README.md).
@@ -115,7 +133,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | Path | Contents |
 | --- | --- |
 | `src/`, `tests/`, `Cargo.toml` | The Rust preview and its tests |
-| `docs/dev-scan.md` | The `dev scan` command and report, in full |
+| `docs/dev-scan.md`, `docs/volumes.md` | The commands and their reports, in full |
 | `docs/research.md` | Design research: prior tools, Windows scanning, agent safety |
 | `skills/cleandrive/` | The Agent Skill |
 | `benchmarks/` | Benchmark harnesses and method |

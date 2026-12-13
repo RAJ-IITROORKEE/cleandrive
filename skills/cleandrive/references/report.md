@@ -1,21 +1,67 @@
-# The `dev scan` report
+# CleanDrive reports
 
-One JSON document on stdout. One top-level member per line, one target per line.
+Both commands write one JSON document to stdout.
+
+## `volumes`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete`, or `partial` when a fixed drive did not answer. |
+| `volumes[].root` | The drive root, such as `C:\`. |
+| `volumes[].kind` | `fixed`, `removable`, `network`, `optical`, `ramdisk` or `unknown`. Only `fixed` drives carry the members below. |
+| `label`, `file_system` | Volume label and file system, or `null`. |
+| `total_bytes`, `free_bytes` | Size and free bytes of the volume. |
+| `available_bytes` | Free bytes this user may use. |
+| `used_percent` | Whole percentage in use, rounded down. |
+| `low_space` | True when under 5 percent or under 5 GiB is available. |
+
+## `dev scan`
+
+One top-level member per line, one target per line.
 
 | Member | Meaning |
 | --- | --- |
 | `schema` | 1 |
 | `status` | `complete`: every folder within the depth limit was read and every target fully measured. `partial`: something in `errors` is not zero, a target is incomplete, or the entry limit was reached. With `partial`, totals describe only what was seen. |
-| `root` | The absolute folder that was scanned. |
+| `root` | The absolute folder or drive root that was scanned. |
 | `max_depth`, `max_entries` | The limits that were used. |
-| `totals` | `targets`, `logical_bytes` and `files` over the reported targets. |
-| `targets[]` | `path` (absolute), `size` (logical bytes of the files seen), `files`, `rule`, `complete`. Largest first. |
+| `inactive_days`, `as_of_unix` | The idle period, and the moment ages were measured from. |
+| `totals` | `targets`, `logical_bytes`, `files`, and per tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
+| `targets[]` | `path`, `size`, `files`, `rule`, `tier`, `why`, `idle_days`, `manifest`, `complete`. Largest first. |
 | `rules` | Legend for the rules that matched: `category`, `description`, `regenerate`. |
+| `tiers` | One sentence for each tier. |
 | `visited` | `directories` listed and `entries` seen. |
-| `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `beyond_depth`. These do not make a report partial. |
+| `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `protected`, `beyond_depth`. These do not make a report partial. |
 | `errors` | `access_denied`, `disappeared`, `other`, `unrepresentable_paths`, `unvisited_directories`. Any non-zero value makes the report partial. |
 | `entry_limit_reached` | True when `--max-entries` stopped the scan early. |
-| `caution` | A reminder that a match is a candidate for review. |
+| `caution` | A reminder of what a tier and a size do and do not mean. |
+
+## Tiers
+
+A tier is a review priority. It is never permission to delete.
+
+**Tier 1** needs all three: the target regenerates by evidence (a cache, or a matching manifest sits beside it), no file in its project was written for `inactive_days`, and everything was fully read. `why` is `["regenerable","idle"]`.
+
+**Tier 2** is everything else. `why` lists what kept it out of tier 1:
+
+| Code | Say it as |
+| --- | --- |
+| `review-rule` | The folder name alone says too little; it may hold hand-written files or the only copy of something. |
+| `no-manifest` | Nothing beside it shows how to produce it again. |
+| `active` | A file in the project was written recently, so the project looks in use. |
+| `unknown-age` | No file was found to judge its age. |
+| `incomplete-evidence` | Part of it could not be read, so a recent file may have gone unseen. |
+
+Per target:
+
+- `idle_days`: whole days since the newest file write anywhere in the project (the folder that holds the target and everything below it). `null` when no file was seen.
+- `manifest`: the manifest found beside the target, such as `package.json`. `null` when the rule needs none or none was found.
+
+What the evidence does not show:
+
+- Idle means no file was written. A project that is only run or read looks idle.
+- A copied folder keeps its old write times, so a recent copy can look idle.
+- A manifest shows what the folder was probably built from, not that the build still works.
 
 ## Categories
 

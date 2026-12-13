@@ -2,13 +2,9 @@
   "name": "cleandrive-monorepo",
   "version": "1.0.0",
   "private": true,
-  "description": "CleanDrive — safe disk diagnosis & cleanup as an Agent Skill + cross-platform CLI.",
+  "description": "Workspace wrapper for the frozen legacy Node CLI in cli/. The product is the Rust crate at the repository root.",
   "workspaces": [
     "cli"
   ],
-  "scripts": {
-    "scan": "node cli/bin/cleandrive.js scan",
-    "clean": "node cli/bin/cleandrive.js clean"
-  },
   "license": "GPL-3.0-only"
 }

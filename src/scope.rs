@@ -1,8 +1,10 @@
 //! Containment: decides whether a folder may be scanned at all.
 //!
-//! Only a real folder on a lettered drive is accepted. The folder and every
-//! folder above it must not be a link. These checks run once, before the
-//! walk; the walk itself then refuses every link it meets.
+//! Only a real folder on a local, lettered drive is accepted. The folder and
+//! every folder above it must not be a link, and it must not lie inside a
+//! location that belongs to Windows or to installed software. These checks
+//! run once, before the walk; the walk itself then refuses every link and
+//! protected folder it meets.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,6 +12,7 @@ use std::io::ErrorKind;
 use std::path::{self, Component, Path, PathBuf, Prefix};
 
 use crate::entry::{self, EntryKind};
+use crate::{rules, volume};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -17,6 +20,10 @@ pub enum Refusal {
     /// Network share, device namespace, `\\?\` form, drive-relative `C:name`,
     /// or a name with an alternate data stream.
     UnsupportedForm,
+    /// The drive letter is a network or optical drive, or is not in use.
+    NotLocalDrive,
+    /// The folder is, or lies inside, a Windows or installed-software location.
+    Protected,
     NotFound,
     NotADirectory,
     /// The folder, or a folder above it, is a link or junction.
@@ -36,6 +43,13 @@ impl Refusal {
                 "only a folder on a lettered local drive is accepted \
                  (no network, device or drive-relative paths)"
             }
+            Refusal::NotLocalDrive => {
+                "the drive is a network or optical drive, or the letter is not in use"
+            }
+            Refusal::Protected => {
+                "the folder belongs to Windows or to installed software \
+                 (Windows, Program Files, ProgramData, AppData and similar)"
+            }
             Refusal::NotFound => "the folder does not exist",
             Refusal::NotADirectory => "the path is not a folder",
             Refusal::Link => "the folder or a folder above it is a link or junction",
@@ -53,7 +67,7 @@ pub fn resolve_root(input: &OsStr) -> Result<PathBuf, Refusal> {
         return Err(Refusal::Empty);
     }
     let given = Path::new(input);
-    if has_prefix(given) && !starts_at_drive_root(given) {
+    if has_prefix(given) && drive_letter(given).is_none() {
         return Err(Refusal::UnsupportedForm);
     }
     if names_a_stream(given) {
@@ -66,25 +80,28 @@ pub fn resolve_root(input: &OsStr) -> Result<PathBuf, Refusal> {
         .map_err(|_| Refusal::UnsupportedForm)?
         .components()
         .collect();
-    if !starts_at_drive_root(&absolute) {
-        return Err(Refusal::UnsupportedForm);
-    }
+    let letter = drive_letter(&absolute).ok_or(Refusal::UnsupportedForm)?;
     if absolute.to_str().is_none() {
         return Err(Refusal::NotUnicode);
     }
-
-    match inspect(&absolute)? {
-        EntryKind::Directory => {}
-        EntryKind::File => return Err(Refusal::NotADirectory),
-        EntryKind::Link => return Err(Refusal::Link),
-        EntryKind::NotLocal => return Err(Refusal::NotLocal),
+    if rules::is_protected_path(&absolute) {
+        return Err(Refusal::Protected);
     }
-    for ancestor in absolute.ancestors().skip(1) {
-        match inspect(ancestor)? {
+    if !volume::drive_kind(letter).is_some_and(volume::DriveKind::is_local) {
+        return Err(Refusal::NotLocalDrive);
+    }
+
+    for (level, folder) in absolute.ancestors().enumerate() {
+        let is_drive_root = folder.parent().is_none();
+        match inspect(folder)? {
             EntryKind::Directory => {}
+            // A drive's own root folder is marked hidden and system.
+            EntryKind::OsDirectory if is_drive_root => {}
+            EntryKind::OsDirectory => return Err(Refusal::Protected),
             EntryKind::Link => return Err(Refusal::Link),
             EntryKind::NotLocal => return Err(Refusal::NotLocal),
-            EntryKind::File => return Err(Refusal::NotADirectory),
+            EntryKind::File if level == 0 => return Err(Refusal::NotADirectory),
+            EntryKind::File => return Err(Refusal::Unreadable),
         }
     }
     Ok(absolute)
@@ -103,14 +120,17 @@ fn has_prefix(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(_)))
 }
 
-/// True for `C:\...`: a drive letter followed by the root separator.
-fn starts_at_drive_root(path: &Path) -> bool {
+/// The upper-case drive letter of a path that starts at a drive root, such
+/// as `C:\...`. `None` for every other form.
+fn drive_letter(path: &Path) -> Option<u8> {
     let mut components = path.components();
-    let on_lettered_drive = matches!(
-        components.next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    );
-    on_lettered_drive && matches!(components.next(), Some(Component::RootDir))
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return None;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return None;
+    };
+    matches!(components.next(), Some(Component::RootDir)).then_some(letter.to_ascii_uppercase())
 }
 
 /// A colon inside a name selects an alternate data stream on NTFS.

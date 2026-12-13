@@ -6,6 +6,8 @@ use std::os::windows::fs::MetadataExt;
 
 // File attribute constants:
 // https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
+const HIDDEN: u32 = 0x0000_0002;
+const SYSTEM: u32 = 0x0000_0004;
 const DIRECTORY: u32 = 0x0000_0010;
 const REPARSE_POINT: u32 = 0x0000_0400;
 const OFFLINE: u32 = 0x0000_1000;
@@ -15,12 +17,19 @@ const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 /// Data that is not held on the local disk, such as a cloud placeholder.
 const NOT_LOCAL: u32 = OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS;
 
+/// Windows marks the folders it owns, such as the Recycle Bin and System
+/// Volume Information, as both hidden and system.
+const OS_OWNED: u32 = HIDDEN | SYSTEM;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     /// An ordinary file stored on this disk.
     File,
     /// An ordinary folder stored on this disk.
     Directory,
+    /// A folder marked hidden and system. It belongs to Windows and is never
+    /// entered. A drive's own root folder also carries these attributes.
+    OsDirectory,
     /// Any reparse point: symbolic link, junction, mount point or other tag.
     /// Never followed, whatever it points to.
     Link,
@@ -35,9 +44,11 @@ pub fn classify(metadata: &Metadata) -> EntryKind {
         EntryKind::Link
     } else if attributes & NOT_LOCAL != 0 {
         EntryKind::NotLocal
-    } else if attributes & DIRECTORY != 0 {
-        EntryKind::Directory
-    } else {
+    } else if attributes & DIRECTORY == 0 {
         EntryKind::File
+    } else if attributes & OS_OWNED == OS_OWNED {
+        EntryKind::OsDirectory
+    } else {
+        EntryKind::Directory
     }
 }
