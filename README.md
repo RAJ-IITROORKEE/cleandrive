@@ -1,47 +1,84 @@
 # CleanDrive
 
-> **Early preview, unfinished.** Two read-only commands exist so far, on Windows only. There are no releases or installers; you build it from source. Commands and the report format will change. See [What is not built yet](#what-is-not-built-yet).
+**Find out what is filling your disk, without deleting anything.** A small read-only command-line tool and an Agent Skill for developers and their AI coding agents.
 
-**Read-only disk evidence for people and their AI agents.**
+![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
+![Status: early preview](https://img.shields.io/badge/status-early%20preview-orange)
+![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-lightgrey)
 
-Long agent-driven development sessions fill a small SSD with dependency folders, build output and caches. CleanDrive shows how full each drive is, finds those leftovers, measures them, and ranks them by evidence into two review tiers. The report is JSON that a person or an agent (Claude Code, Codex, OpenCode and others) can reason about. It reports; it does not decide, and it does not delete.
+> **Early preview, unfinished.** Two read-only commands exist, on Windows only. There are no releases or installers; you build it from source. Commands and the report format will still change. See [Status](#status).
 
-## What works today
+## Why
 
-**How full is each drive?**
+Long sessions with AI coding agents leave a lot behind: `node_modules` in every experiment, build output, virtual environments, caches. On a 512 GB laptop that fills the disk quickly, and it is hard to tell what can go without breaking a project you are still working on.
+
+CleanDrive answers three questions, and stops there:
+
+1. **How full is each drive?**
+2. **Which folders are development leftovers, and how big is each one?**
+3. **Which of them look regenerable and abandoned, and which need a person to look?**
+
+It reports. It does not decide, and it has no command that deletes, moves or changes a file.
+
+## What you get
+
+Ask an agent that has the skill "what is filling my projects folder?" and it answers in one fixed format. A shortened example:
+
+**Tier 1: regenerable, version-controlled and idle**
+
+| # | Folder | Size | What it is | Idle | Evidence | Comes back with | Suggestion |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `ml-notebooks\.venv` | 11.5 MB | Python virtualenv | 340 days | manifest `requirements.txt`; under version control | `python -m venv .venv && pip install -r requirements.txt` | **Remove candidate**: restore with `python -m venv .venv && pip install -r requirements.txt` |
+| 2 | `old-shop\node_modules` | 8.4 MB | Node.js dependencies | 212 days | manifest `package.json`; under version control | `npm/pnpm/yarn install` | **Remove candidate**: restore with `npm/pnpm/yarn install` |
+
+**Tier 2: needs your review**
+
+| # | Folder | Size | What it is | Idle | Why it is tier 2 | Suggestion |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `new-site\node_modules` | 9.8 MB | Node.js dependencies | 2 days | the project was written to recently | **Keep**: project written to 2 days ago |
+| 2 | `old-shop-backup` | 7.4 MB | Possible stale deploy/backup clone - verify first | 500 days | the folder name alone says too little; not inside a version-controlled project | **Archive candidate**: looks like an old copy; compress it into an archive if you still want it |
+| 4 | `tools\portable-editor\node_modules` | 4.7 MB | Node.js dependencies | 400 days | not inside a version-controlled project | **Leave alone**: may belong to an installed tool; touch only if you know it is yours |
+
+The full report also has a drive table, a scan summary, totals by kind of folder, what was skipped or could not be read, and a short list of insights. The complete example is in [skills/cleandrive/references/output-format.md](skills/cleandrive/references/output-format.md).
+
+## Quick start
+
+Requirements: Windows 10 or 11 (x64), [Rust](https://rustup.rs) 1.85 or newer with the MSVC toolchain, and the Visual Studio C++ build tools.
 
 ```powershell
-cleandrive volumes --json
+git clone https://github.com/RAJ-IITROORKEE/cleandrive
+cd cleandrive
+cargo build --release
 ```
 
-**What is a projects folder, or a whole drive, wasting space on?**
+The result is `target\release\cleandrive.exe`: one file of about 290 KiB, with no third-party crates and no runtime to install. Copy it to a folder on your `PATH`, then:
 
 ```powershell
-cleandrive dev scan "C:\work\projects" --json
-cleandrive dev scan D:\ --json
+cleandrive volumes --json                       # how full is each drive
+cleandrive dev scan "C:/work/projects" --json   # leftovers in one folder
+cleandrive dev scan D:/ --json                  # leftovers on a whole drive
 ```
 
-`dev scan` searches for development leftovers by folder name (`node_modules`, `dist`, `target`, `.venv`, `__pycache__` and about 35 more), reports each one's size, and gives it a tier:
+Write paths with forward slashes. They work in every shell; backslashes can trip `cmd` and `bash` ([why](docs/dev-scan.md)).
 
-- **Tier 1:** regenerable by evidence (a cache, or a manifest such as `package.json` sits beside it), inside a version-controlled project, no file in that project written for 30 days, and fully read.
-- **Tier 2:** everything else, with the reason: the project is active, it is not under version control, no manifest was found, the folder name alone says too little, or part of it could not be read.
+The output is JSON, made for an agent to read. Every size comes both in bytes and as text such as `364.5 MB`, in the units Windows Explorer shows.
 
-A report lists the 50 largest targets of each tier and sums the rest, so it stays small enough for an agent to read.
-
-A shortened example of the report:
+<details>
+<summary>A shortened JSON report</summary>
 
 ```json
 {"schema":1,"command":"dev scan","status":"complete",
 "root":"C:\\work\\projects","max_depth":64,"max_entries":5000000,"inactive_days":30,"as_of_unix":1797000000,"top":50,
-"totals":{"targets":2,"logical_bytes":5724,"files":4,"tier1_targets":1,"tier1_bytes":4096,"tier2_targets":1,"tier2_bytes":1628},
+"totals":{"targets":2,"logical_bytes":5724,"logical_text":"5.6 KB","files":4,"tier1_targets":1,"tier1_bytes":4096,"tier1_text":"4.0 KB","tier2_targets":1,"tier2_bytes":1628,"tier2_text":"1.6 KB"},
 "targets":[
-{"path":"C:\\work\\projects\\old-shop\\node_modules","size":4096,"files":2,"rule":"node_modules","tier":1,"why":["regenerable","version-controlled","idle"],"idle_days":212,"manifest":"package.json","complete":true},
-{"path":"C:\\work\\projects\\new-site\\dist","size":1628,"files":2,"rule":"dist","tier":2,"why":["active"],"idle_days":0,"manifest":"package.json","complete":true}
+{"path":"C:\\work\\projects\\old-shop\\node_modules","size":4096,"size_text":"4.0 KB","files":2,"rule":"node_modules","tier":1,"why":["regenerable","version-controlled","idle"],"idle_days":212,"manifest":"package.json","complete":true},
+{"path":"C:\\work\\projects\\new-site\\dist","size":1628,"size_text":"1.6 KB","files":2,"rule":"dist","tier":2,"why":["active"],"idle_days":0,"manifest":"package.json","complete":true}
 ],
-"omitted":{"tier1_targets":0,"tier1_bytes":0,"tier2_targets":0,"tier2_bytes":0},
+"omitted":{"tier1_targets":0,"tier1_bytes":0,"tier1_text":"0 B","tier2_targets":0,"tier2_bytes":0,"tier2_text":"0 B"},
 "by_rule":{
-"node_modules":{"targets":1,"bytes":4096,"tier1_targets":1,"tier1_bytes":4096,"category":"dependencies","description":"Node.js dependencies","regenerate":"npm/pnpm/yarn install"},
-"dist":{"targets":1,"bytes":1628,"tier1_targets":0,"tier1_bytes":0,"category":"build-output","description":"Compiler/bundler output","regenerate":"build command"}
+"node_modules":{"targets":1,"bytes":4096,"bytes_text":"4.0 KB","tier1_targets":1,"tier1_bytes":4096,"tier1_text":"4.0 KB","category":"dependencies","description":"Node.js dependencies","regenerate":"npm/pnpm/yarn install"},
+"dist":{"targets":1,"bytes":1628,"bytes_text":"1.6 KB","tier1_targets":0,"tier1_bytes":0,"tier1_text":"0 B","category":"build-output","description":"Compiler/bundler output","regenerate":"build command"}
 },
 "tiers":{"1":"Regenerable by evidence ...","2":"Needs a person's review. ..."},
 "visited":{"directories":14,"entries":23},
@@ -52,69 +89,72 @@ A shortened example of the report:
 "caution":"Targets are matched by folder name. A tier is a review priority ..."}
 ```
 
-Options, exit statuses, every report field and the exact tier rules are in [docs/dev-scan.md](docs/dev-scan.md) and [docs/volumes.md](docs/volumes.md).
+</details>
 
-## Safety
+Every option, exit status and report field is described in [docs/dev-scan.md](docs/dev-scan.md) and [docs/volumes.md](docs/volumes.md).
 
-- **Read-only.** There is no command that deletes, moves or changes a file, and no option that turns one on.
-- **A tier is a review priority, not a verdict.** Tier 1 means the evidence points to "regenerable and idle". Idle means no file was written, not that the project is unused, and a copied folder keeps its old dates.
-- **Windows, installed software and tool folders are never searched.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped and counted, because a `node_modules` inside an installed program is part of that program.
-- **Tier 1 needs version control.** An editor extension also has a `package.json` beside its `node_modules`. What tells your project from an installed tool is a `.git`, `.svn` or `.hg` in the project or above it.
-- **Links are never followed.** Symbolic links, junctions and other reparse points are counted and skipped, including one whose name matches a rule.
-- **Cloud placeholders are left alone.** Files that are not stored on the local disk are counted and neither opened nor sized.
-- **Version control is protected.** `.git`, `.svn` and `.hg` folders are never entered.
-- **Honest about gaps.** If a folder cannot be read or a limit is reached, the report says `partial` and counts what was missed, instead of reporting a smaller number as if it were complete.
-- **Refuses unclear scan roots.** Network and optical drives, device paths, and any folder that is a link or lies below one are refused.
+## How the tiers work
 
-## What is not built yet
+`dev scan` matches about 40 folder names (`node_modules`, `dist`, `target`, `.venv`, `__pycache__` and so on) and gives each match a tier from evidence it collects on the way.
 
-| Planned | Status |
+**Tier 1** needs all four:
+
+| Evidence | What it means |
 | --- | --- |
-| Free space per drive | Done: `volumes` |
-| Scanning a whole drive for development leftovers | Done: `dev scan` on a drive root. Run on three real drives on one machine; see the [field test](docs/field-test-2026-12-13.md) |
-| Evidence-based tiers | Second version done: manifest beside the target, version control, and days since the last file write. The first version was wrong on a system drive; the field test found it |
-| A general "biggest folders and files" view of a drive | Not started |
-| Known cache locations (npm, pip, cargo, browsers, agent caches) | Not started |
-| An exact, read-only cleanup plan the user can review | Not started |
-| Testing the skill with real agents | Not started |
-| Releases, installers, a `PATH` entry | Not started |
-| macOS and Linux | Not started. The Rust code compiles on Windows only |
-| Deleting anything | Deliberately absent. If it is ever added, it will be a separate, explicitly approved step |
+| Regenerable | It is a cache, or a matching manifest sits beside it: `package.json` for `node_modules`, `Cargo.toml` for `target`, and so on |
+| Version-controlled | A `.git`, `.svn` or `.hg` is in the project folder or above it. This is what tells your project from an installed tool, which also has a `package.json` beside its `node_modules` |
+| Idle | No file in the project was written for 30 days (`--inactive-days` changes that) |
+| Fully read | Nothing was cut off by an error or a limit |
 
-## Build
+**Tier 2** is everything else, and the report says why: the project is active, it is not under version control, no manifest was found, the folder name alone says too little, or part of it could not be read.
 
-Requirements: Windows 10 or 11 (x64), [Rust](https://rustup.rs) 1.85 or newer with the MSVC toolchain, and the Visual Studio C++ build tools.
-
-```powershell
-git clone https://github.com/RAJ-IITROORKEE/cleandrive
-cd cleandrive
-cargo build --release
-.\target\release\cleandrive.exe --version
-```
-
-The result is one executable of about 290 KiB with no third-party crates and no runtime to install. Copy it to a folder on your `PATH` to call it as `cleandrive`.
-
-Checks used during development:
-
-```powershell
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-```
-
-The tests build small throwaway folder trees under `target\tmp`, run the real executable on them, and check its output, exit status and that the tree was left unchanged. Drive-root behaviour is tested by mapping a spare drive letter onto such a tree with `subst`, never by scanning a real drive.
+A tier is a review priority, not a verdict. Idle means that no file was written, not that the project is unused, and a copied folder keeps its old dates. The exact rules and their limits are in [docs/dev-scan.md](docs/dev-scan.md#tiers).
 
 ## Use with an agent
 
-[skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) that tells an agent how to run the commands and how to present the result without overstating it. It needs the `cleandrive` executable on `PATH`.
+[skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) for Claude Code, Codex, OpenCode and other agents that load skills. It needs the `cleandrive` executable on `PATH`.
 
 ```powershell
 npx skills add RAJ-IITROORKEE/cleandrive
 ```
 
-The skill makes every agent answer in the same fixed format: a drive table, a scan summary, one table per tier with a size and a suggestion for every folder, totals by kind, and what was skipped or unreadable. A complete example is in [skills/cleandrive/references/output-format.md](skills/cleandrive/references/output-format.md).
+The skill makes every agent:
 
-Like the CLI, the skill is a preview. It only reads and reports, and it has not yet been tested with real agents.
+- run only `cleandrive`, and never delete, move or clean anything;
+- answer in the same eight sections, with the same columns, every time;
+- copy sizes from the report and never calculate them;
+- give every folder a suggestion that starts with one of six labels: **Remove candidate** (tier 1 only), **Re-scan**, **Keep**, **Archive candidate**, **Leave alone**, **Review**;
+- say so when a scan was partial, and name the folders it could not read.
+
+The skill has not yet been run end to end in a real agent; see [Status](#status).
+
+## Safety
+
+- **Read-only.** There is no command that deletes, moves or changes a file, and no option that turns one on.
+- **Windows, installed software and tool folders are never searched.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped and counted.
+- **Links are never followed.** Symbolic links, junctions and other reparse points are counted and skipped.
+- **Cloud placeholders are left alone.** Files that are not stored on the local disk are counted and neither opened nor sized.
+- **Version control is protected.** `.git`, `.svn` and `.hg` folders are never entered.
+- **Honest about gaps.** If a folder cannot be read or a limit is reached, the report says `partial`, counts what was missed and names up to ten of the folders.
+- **Refuses unclear scan roots.** Network and optical drives, device paths, and any folder that is a link or lies below one are refused.
+
+## Status
+
+Version 0.4.0. Tested with 39 automated tests on generated folder trees, and run once on three real drives.
+
+| Area | State |
+| --- | --- |
+| Free space per drive (`volumes`) | Done |
+| Development leftovers in a folder or on a whole drive (`dev scan`) | Done. Run on three real NTFS drives on one machine; see the [field test](docs/field-test-2026-12-13.md) |
+| Evidence-based tiers | Done, second version. The first was wrong on a system drive, and the field test caught it |
+| Fixed report format for agents | Done in the skill, with a worked example |
+| The skill run by a real agent | Not yet. A test with only the scan commands allowed is prepared but has not been completed |
+| A general "biggest folders and files" view of a drive | Not started |
+| Known cache locations (npm, pip, cargo, browsers, agent caches) | Not started |
+| An exact, read-only cleanup plan the user can review | Not started |
+| Releases, installers, a `PATH` entry | Not started |
+| macOS and Linux | Not started. The Rust code compiles on Windows only |
+| Deleting anything | Deliberately absent. If it is ever added, it will be a separate, explicitly approved step |
 
 ## Measurements so far
 
@@ -139,33 +179,42 @@ Read these with care:
 
 - About 21 ms of each Rust figure is Windows starting the process; `cleandrive --version` alone takes that long.
 - The legacy memory figure covers its main process only and leaves out the `robocopy` processes it starts.
-- On a larger generated tree (53,400 files) the Rust scan took 175 ms with one thread and 64 ms with eight, at 4.1 to 5.0 MiB peak memory.
 - The figures were taken before the tiers were added. Timed alternately against the earlier builds, the current one is within 3 percent on every workload.
 - These are small synthetic trees on one machine, not a claim about your disk.
 
 The method, the fixtures and the commands to repeat this are in [benchmarks/README.md](benchmarks/README.md).
 
-## Repository layout
+## Documentation
 
 | Path | Contents |
 | --- | --- |
-| `src/`, `tests/`, `Cargo.toml` | The Rust preview and its tests |
-| `docs/dev-scan.md`, `docs/volumes.md` | The commands and their reports, in full |
-| `docs/field-test-2026-12-13.md` | The first run on real drives: numbers, checks, and what it found wrong |
-| `docs/research.md` | Design research: prior tools, Windows scanning, agent safety |
-| `skills/cleandrive/` | The Agent Skill |
-| `benchmarks/` | Benchmark harnesses and method |
-| `cli/` | The legacy Node CLI, frozen. See below |
-| `docs/legacy/`, `migration/` | Material from the legacy tool and a retired test procedure, kept for history |
-| `AGENTS.md` | Development rules for people and agents working on this repository |
+| [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
+| [docs/volumes.md](docs/volumes.md) | `volumes`: the report and its fields |
+| [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The first run on real drives: numbers, checks, and what it found wrong |
+| [docs/research.md](docs/research.md) | Design research: prior tools, Windows scanning, agent safety |
+| [skills/cleandrive/](skills/cleandrive/) | The Agent Skill, its report format and a worked example |
+| [benchmarks/](benchmarks/) | Benchmark harnesses and method |
+| [AGENTS.md](AGENTS.md) | Development rules for people and agents working on this repository |
+
+`src/` and `tests/` hold the Rust code and its tests. `cli/`, `docs/legacy/` and `migration/` hold the legacy tool and material kept for history.
 
 ## The legacy Node CLI
 
 `cli/` holds the earlier Node.js implementation. It is kept byte for byte as the baseline that the benchmarks compare against, and it is not the product. It includes cleanup commands that delete files; the Rust preview has no equivalent and this project does not recommend running them. It will be removed once the Rust CLI replaces it. Its own `package.json` still carries its original MIT notice and an outdated repository address.
 
-## Status and contributions
+## Contributing
 
-This is an early, single-author project. Bug reports and design feedback are welcome as GitHub issues. The interfaces are not stable yet, so please open an issue before starting a larger change.
+This is an early, single-author project, and the interfaces are not stable yet. Bug reports and design feedback are welcome as [GitHub issues](https://github.com/RAJ-IITROORKEE/cleandrive/issues); please open one before starting a larger change.
+
+Before sending a change, run the same checks the project uses:
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The tests build small throwaway folder trees under `target\tmp`, run the real executable on them, and check its output, its exit status and that the tree was left unchanged. Drive-root behaviour is tested by mapping a spare drive letter onto such a tree with `subst`, never by scanning a real drive. Two rules are not negotiable: the tool stays read-only, and tests never use real user data. The rest is in [AGENTS.md](AGENTS.md).
 
 ## License
 

@@ -6,7 +6,7 @@ Read-only. Finds development leftovers below one folder by folder name, measures
 cleandrive dev scan <folder> --json [options]
 ```
 
-`<folder>` may be a projects folder or a drive root such as `D:\`. Write a drive root without quotes: in `"D:\"` the closing backslash swallows the quote.
+`<folder>` may be a projects folder or a drive root such as `D:\`. Forward slashes are accepted, so `D:/` and `"C:/work/projects"` work in every shell and are the safest way to write a path. With backslashes, `"D:\"` breaks in `cmd` because the closing backslash swallows the quote, and an unquoted `D:\` breaks in `bash` because the backslash escapes the space after it.
 
 | Option | Meaning | Default |
 | --- | --- | --- |

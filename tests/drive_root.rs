@@ -130,6 +130,27 @@ fn a_folder_inside_a_protected_location_is_refused() {
 }
 
 #[test]
+fn paths_written_with_forward_slashes_are_accepted() {
+    let fixture = Fixture::new("forward-slashes");
+    fixture.file("work/app/dist/a.js", 5);
+    let drive = fixture.as_drive();
+    let root = drive.root();
+    let letter = root.to_str().unwrap().chars().next().unwrap();
+
+    // A drive root, and a folder below it, the way every shell passes them safely.
+    let whole_drive = dev_scan(std::path::Path::new(&format!("{letter}:/")), &[]);
+    assert_eq!(whole_drive.get("root").as_str(), format!("{letter}:\\"));
+    assert_eq!(whole_drive.get("totals").get("targets").as_u64(), 1);
+
+    let folder = dev_scan(std::path::Path::new(&format!("{letter}:/work/app")), &[]);
+    assert_eq!(folder.get("root").as_str(), format!("{letter}:\\work\\app"));
+    assert_eq!(
+        folder.get("targets").as_list()[0].get("path").as_str(),
+        format!("{letter}:\\work\\app\\dist")
+    );
+}
+
+#[test]
 fn a_drive_letter_that_is_not_in_use_is_refused() {
     let _lock = lock_drive_letters();
     let letter = unused_drive_letter();

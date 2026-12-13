@@ -26,15 +26,15 @@ CleanDrive reports how full each drive is and which development leftovers a fold
 
 1. **Check the tool.** Run `cleandrive --version`. If it is missing, tell the user it has to be built from source (`cargo build --release` in a clone of the repository) and stop.
 2. **Read the drives.** Run `cleandrive volumes --json`.
-3. **Know what to scan.** If the user did not name a folder or drive, ask. Offer the choices: one projects folder, one drive such as `D:\`, or every fixed drive in turn. Do not pick one yourself.
+3. **Know what to scan.** If the user did not name a folder or drive, ask. Offer the choices: one projects folder, one drive such as `D:`, or every fixed drive in turn. Do not pick one yourself.
 4. **Scan.** One command per folder or drive:
 
    ```
-   cleandrive dev scan "<folder>" --json
-   cleandrive dev scan D:\ --json
+   cleandrive dev scan "C:/work/projects" --json
+   cleandrive dev scan D:/ --json
    ```
 
-   Write a drive root without quotes, as `D:\`. Inside quotes the closing backslash swallows the quote and the command breaks.
+   Write the path with forward slashes, as above, whatever shell you are in. Windows accepts them, and the report still shows the usual backslashes. A backslash before a closing quote breaks the command in `cmd`, and a backslash before a space breaks it in `bash`.
 
    Options, only when the user asks for them: `--inactive-days N` (default 30), `--top N` (targets listed per tier, default 50, 0 for all) and `--depth N` (0 to 64, default 64).
 5. **Check the exit status** before reading stdout.
