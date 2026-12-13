@@ -1,6 +1,6 @@
 # CleanDrive reports
 
-Both commands write one JSON document to stdout.
+Every command writes one JSON document to stdout.
 
 Every member ending in `_text` is the byte count beside it written for people, such as `364.5 MB` or `9.6 GB`, in the 1024-based units Windows Explorer shows. Copy it into a table as it is; do not recalculate it.
 
@@ -40,6 +40,48 @@ One top-level member per line, one target per line.
 | `error_samples[]` | Up to ten folders that failed, each with `path` and `error`. The counts in `errors` are always complete. |
 | `entry_limit_reached` | True when `--max-entries` stopped the scan early. |
 | `caution` | A reminder of what a tier and a size do and do not mean. |
+
+## `usage`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete`, or `partial` when something in `errors` is not zero or the entry limit was reached. With `partial`, every number describes only what was seen. |
+| `root`, `stale_days`, `as_of_unix`, `top`, `folder_depth`, `max_entries` | The folder and the settings that were used. |
+| `totals` | Every file seen: `files`, `bytes`, `bytes_text`. |
+| `folders[]` | `path`, `size`, `size_text`, `files`, `depth`, `share_percent`, `protected`. The `top` largest folders down to `folder_depth` levels below the root, largest first. A folder's numbers cover everything below it, so a folder and the folder above it overlap. |
+| `largest_files[]` | `path`, `size`, `size_text`, `category`, `idle_days`, `protected`. The `top` largest files anywhere. |
+| `stale_files[]` | `path`, `size`, `size_text`, `category`, `idle_days`. The `top` largest unprotected files not written for `stale_days`. |
+| `stale_totals` | All stale, unprotected files, listed or not: `files`, `bytes`, `bytes_text`. |
+| `by_category` | Per kind of file: `files`, `bytes`, `bytes_text`, `stale_files`, `stale_bytes`, `stale_text`. |
+| `visited`, `errors`, `error_samples[]`, `entry_limit_reached` | As in `dev scan`. |
+| `pruned` | `links` not followed, `not_local` entries not sized. |
+| `protected_locations` | How many protected locations were met and measured. |
+
+- `protected: true` marks Windows, installed software, `AppData`, the dot-folders in a user profile, and files Windows marks as its own. They are shown for size only and never appear in `stale_files`.
+- `idle_days` is whole days since the file's last write; `null` when unknown.
+- `category` comes from the file extension alone: `video`, `audio`, `image`, `archive`, `installer`, `disk-image`, `model`, `database`, `log-or-dump`, `document`, `code`, `program`, `other`. An `.exe` is `program`, whether it is a downloaded setup file or an installed one.
+- Stale means not written. Films, photos and documents are written once and stay useful; never present a stale file as unneeded.
+
+## `duplicates`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete`, or `partial` when something in `errors` is not zero, a file changed while it was read, or a limit was reached. With `partial`, more duplicates may exist. A group that is reported is always verified. |
+| `root`, `min_size`, `min_size_text`, `top`, `max_read_bytes`, `as_of_unix`, `max_entries` | The folder and the settings that were used. |
+| `totals` | Over all groups, listed or not: `groups`, `extra_copies`, `wasted_bytes`, `wasted_text`. |
+| `groups[]` | `size`, `size_text` (one copy), `copies`, `wasted_bytes`, `wasted_text` (the copies beyond the first), `sha256`, `files[]`, `more_files`. Most wasted space first; at most `top`. |
+| `groups[].files[]` | `path` and `idle_days` of up to 20 files of the group, in path order. `more_files` counts the rest. |
+| `omitted` | Groups that `top` left out: `groups`, `wasted_bytes`, `wasted_text`. |
+| `read` | `candidate_files`, `candidate_bytes`, `candidate_text`: files of at least `min_size`. `hashed_files`, `hashed_bytes`, `hashed_text`: files read from start to end. |
+| `skipped` | `hard_links`: extra names of one file, not counted. `changed_files`: changed while being read. `unverified_sets`, `unverified_bytes`, `unverified_text`: sets that look alike but were not read in full because of `--max-read-mb`. |
+| `pruned` | `links`, `not_local`, and `protected`: locations whose files were left out. |
+| `errors`, `error_samples[]` | Folders that could not be listed and files that could not be read. |
+| `read_limit_reached`, `candidate_limit_reached`, `entry_limit_reached` | Which limit, if any, cut the search short. |
+
+- Files in one group have the same size and the same SHA-256. They hold the same bytes.
+- The report does not know which copy is in use, or whether each copy is needed where it is. A backup is a duplicate on purpose.
+- Copies on another drive are not seen: one run covers one folder or drive.
+- When `unverified_sets` is not 0, rerunning with `--max-read-mb` raised by `unverified_bytes` settles them.
 
 ## Tiers
 

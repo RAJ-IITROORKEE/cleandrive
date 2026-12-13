@@ -1,13 +1,14 @@
-//! Volume facts from Windows: which drive letters exist, what kind of drive
-//! each one is, and how much space it has.
+//! Facts from Windows that the Rust standard library does not expose on a
+//! stable API: which drive letters exist, what kind of drive each one is,
+//! how much space it has, and which file on disk an open handle refers to.
 //!
-//! This is the only module that calls the operating system directly, because
-//! the Rust standard library has no API for drive kinds or free space. It
-//! holds no policy. Every call passes a fixed, NUL-terminated root such as
-//! `C:\` and reads back plain integers or fixed-size buffers that live on
-//! this module's own stack.
+//! This is the only module that calls the operating system directly. It
+//! holds no policy. Every call passes either a fixed, NUL-terminated root
+//! such as `C:\` or a handle borrowed from an open `File`, and reads back
+//! plain integers or fixed-size buffers that live on this module's own stack.
 //!
 //! References:
+//! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle>
 //! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives>
 //! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew>
 //! - <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw>
@@ -15,6 +16,9 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::c_void;
+use std::fs::File;
+use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
 #[link(name = "kernel32")]
@@ -37,7 +41,14 @@ unsafe extern "system" {
         file_system: *mut u16,
         file_system_length: u32,
     ) -> i32;
+    fn GetFileInformationByHandle(file: *mut c_void, information: *mut [u32; 13]) -> i32;
 }
+
+// `BY_HANDLE_FILE_INFORMATION` is thirteen 32-bit fields with no padding:
+// attributes, three file times of two fields each, then the fields below.
+const VOLUME_SERIAL_NUMBER: usize = 7;
+const FILE_INDEX_HIGH: usize = 11;
+const FILE_INDEX_LOW: usize = 12;
 
 // Return values of `GetDriveTypeW`.
 const DRIVE_NO_ROOT_DIR: u32 = 1;
@@ -210,4 +221,26 @@ fn text_of(buffer: &[u16]) -> Option<String> {
         return None;
     }
     String::from_utf16(&buffer[..length]).ok()
+}
+
+/// Which file on disk a handle refers to. Two names with the same identity
+/// are hard links to one file and share its storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileIdentity {
+    pub volume_serial: u32,
+    pub file_index: u64,
+}
+
+pub fn file_identity(file: &File) -> Option<FileIdentity> {
+    let mut information = [0_u32; 13];
+    // SAFETY: the handle is valid for the whole call because `file` is
+    // borrowed, and `information` is a writable buffer of exactly the size
+    // and layout of `BY_HANDLE_FILE_INFORMATION`.
+    let succeeded =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut information) };
+    (succeeded != 0).then(|| FileIdentity {
+        volume_serial: information[VOLUME_SERIAL_NUMBER],
+        file_index: (u64::from(information[FILE_INDEX_HIGH]) << 32)
+            | u64::from(information[FILE_INDEX_LOW]),
+    })
 }

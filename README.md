@@ -5,19 +5,23 @@
 ![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Status: early preview](https://img.shields.io/badge/status-early%20preview-orange)
-![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-lightgrey)
+![Version 0.5.0](https://img.shields.io/badge/version-0.5.0-lightgrey)
 
-> **Early preview, unfinished.** Two read-only commands exist, on Windows only. There are no releases or installers; you build it from source. Commands and the report format will still change. See [Status](#status).
+> **Early preview, unfinished.** Four read-only commands exist, on Windows only. There are no releases or installers; you build it from source. Commands and the report format will still change. See [Status](#status).
 
 ## Why
 
 Long sessions with AI coding agents leave a lot behind: `node_modules` in every experiment, build output, virtual environments, caches. On a 512 GB laptop that fills the disk quickly, and it is hard to tell what can go without breaking a project you are still working on.
 
-CleanDrive answers three questions, and stops there:
+CleanDrive answers five questions, and stops there:
 
-1. **How full is each drive?**
-2. **Which folders are development leftovers, and how big is each one?**
-3. **Which of them look regenerable and abandoned, and which need a person to look?**
+| Question | Command |
+| --- | --- |
+| How full is each drive? | `cleandrive volumes` |
+| Where is the space: which folders and files are the largest, and which large files has nobody written for months? | `cleandrive usage` |
+| Which folders are development leftovers, and how big is each one? | `cleandrive dev scan` |
+| Which of them look regenerable and abandoned, and which need a person to look? | the tiers of `dev scan` |
+| Which files exist more than once? | `cleandrive duplicates` |
 
 It reports. It does not decide, and it has no command that deletes, moves or changes a file.
 
@@ -52,12 +56,14 @@ cd cleandrive
 cargo build --release
 ```
 
-The result is `target\release\cleandrive.exe`: one file of about 290 KiB, with no third-party crates and no runtime to install. Copy it to a folder on your `PATH`, then:
+The result is `target\release\cleandrive.exe`: one file of about 400 KiB, with no third-party crates and no runtime to install. Copy it to a folder on your `PATH`, then:
 
 ```powershell
-cleandrive volumes --json                       # how full is each drive
-cleandrive dev scan "C:/work/projects" --json   # leftovers in one folder
-cleandrive dev scan D:/ --json                  # leftovers on a whole drive
+cleandrive volumes --json                         # how full is each drive
+cleandrive usage D:/ --json                       # largest folders and files, stale files, kinds of file
+cleandrive dev scan "C:/work/projects" --json     # development leftovers in one folder
+cleandrive dev scan D:/ --json                    # development leftovers on a whole drive
+cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 ```
 
 Write paths with forward slashes. They work in every shell; backslashes can trip `cmd` and `bash` ([why](docs/dev-scan.md)).
@@ -91,7 +97,7 @@ The output is JSON, made for an agent to read. Every size comes both in bytes an
 
 </details>
 
-Every option, exit status and report field is described in [docs/dev-scan.md](docs/dev-scan.md) and [docs/volumes.md](docs/volumes.md).
+Every option, exit status and report field is described in [docs/volumes.md](docs/volumes.md), [docs/usage.md](docs/usage.md), [docs/dev-scan.md](docs/dev-scan.md) and [docs/duplicates.md](docs/duplicates.md).
 
 ## How the tiers work
 
@@ -110,6 +116,14 @@ Every option, exit status and report field is described in [docs/dev-scan.md](do
 
 A tier is a review priority, not a verdict. Idle means that no file was written, not that the project is unused, and a copied folder keeps its old dates. The exact rules and their limits are in [docs/dev-scan.md](docs/dev-scan.md#tiers).
 
+## The other two views
+
+**`usage`** judges nothing. It walks everything it may read and ranks it: the largest folders with their share of the total, the largest files, the largest files not written for 180 days (`--stale-days` changes that), and totals for thirteen kinds of file such as video, archive, installer, disk image and model. Unlike `dev scan` it also measures Windows, installed software and tool folders, because that is often where the space went; those rows are marked `protected` and are never offered as stale. See [docs/usage.md](docs/usage.md).
+
+**`duplicates`** finds files that hold exactly the same bytes: the same size and the same SHA-256. Files of a size that occurs once are never opened; the others are sampled, and only those that still match are read in full, up to a read budget. Two names of one file (hard links) count once. It reports each group with every copy's path and age, and it does not say which copy to keep, because it cannot know. See [docs/duplicates.md](docs/duplicates.md).
+
+Stale means that a file was not written, not that it is unneeded: a film or a reference document is written once and read for years.
+
 ## Use with an agent
 
 [skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) for Claude Code, Codex, OpenCode and other agents that load skills. It needs the `cleandrive` executable on `PATH`.
@@ -121,9 +135,11 @@ npx skills add RAJ-IITROORKEE/cleandrive
 The skill makes every agent:
 
 - run only `cleandrive`, and never delete, move or clean anything;
-- answer in the same eight sections, with the same columns, every time;
+- pick the command that fits the question, and ask before running `duplicates`, which reads file contents;
+- answer in one fixed format per command, with the same sections and columns every time;
 - copy sizes from the report and never calculate them;
-- give every folder a suggestion that starts with one of six labels: **Remove candidate** (tier 1 only), **Re-scan**, **Keep**, **Archive candidate**, **Leave alone**, **Review**;
+- give every row a suggestion that starts with a fixed label: **Remove candidate** (tier 1 leftovers only), **Re-scan**, **Keep**, **Archive candidate**, **Leave alone**, **Look closer**, **Review**;
+- never name a duplicate to remove, and never call a stale file unneeded;
 - say so when a scan was partial, and name the folders it could not read.
 
 The skill has not yet been run end to end in a real agent; see [Status](#status).
@@ -131,16 +147,17 @@ The skill has not yet been run end to end in a real agent; see [Status](#status)
 ## Safety
 
 - **Read-only.** There is no command that deletes, moves or changes a file, and no option that turns one on.
-- **Windows, installed software and tool folders are never searched.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped and counted.
+- **Windows, installed software and tool folders are never judged.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped by `dev scan` and left out by `duplicates`. `usage` measures them, marks them `protected`, and never lists their files as stale.
+- **Only `duplicates` opens files, and only to read them.** The other commands work from folder listings alone.
 - **Links are never followed.** Symbolic links, junctions and other reparse points are counted and skipped.
 - **Cloud placeholders are left alone.** Files that are not stored on the local disk are counted and neither opened nor sized.
-- **Version control is protected.** `.git`, `.svn` and `.hg` folders are never entered.
+- **Version control is protected.** `dev scan` never enters `.git`, `.svn` or `.hg`.
 - **Honest about gaps.** If a folder cannot be read or a limit is reached, the report says `partial`, counts what was missed and names up to ten of the folders.
 - **Refuses unclear scan roots.** Network and optical drives, device paths, and any folder that is a link or lies below one are refused.
 
 ## Status
 
-Version 0.4.0. Tested with 39 automated tests on generated folder trees, and run once on three real drives.
+Version 0.5.0. Tested with 69 automated tests on generated folder trees, and run on three real drives.
 
 | Area | State |
 | --- | --- |
@@ -149,12 +166,14 @@ Version 0.4.0. Tested with 39 automated tests on generated folder trees, and run
 | Evidence-based tiers | Done, second version. The first was wrong on a system drive, and the field test caught it |
 | Fixed report format for agents | Done in the skill, with a worked example |
 | The skill run by a real agent | Not yet. A test with only the scan commands allowed is prepared but has not been completed |
-| A general "biggest folders and files" view of a drive | Not started |
+| Largest folders and files, stale files, kinds of file (`usage`) | Done. Totals, folder sizes and the largest files matched a separate walk of a whole real drive |
+| Exact duplicate files (`duplicates`) | Done. Matched a separate finder on a real 13 GB folder, group for group |
+| A time budget for long scans | Not started. The first `usage` run on a system drive can take minutes |
 | Known cache locations (npm, pip, cargo, browsers, agent caches) | Not started |
-| An exact, read-only cleanup plan the user can review | Not started |
+| An exact, read-only cleanup plan the user can review | Not started. It is the step before any removal |
 | Releases, installers, a `PATH` entry | Not started |
 | macOS and Linux | Not started. The Rust code compiles on Windows only |
-| Deleting anything | Deliberately absent. If it is ever added, it will be a separate, explicitly approved step |
+| Removing anything | Deliberately absent. Planned as a separate step that acts only on items a person approved, moves them to the Recycle Bin, and keeps a log |
 
 ## Measurements so far
 
@@ -167,6 +186,17 @@ Version 0.4.0. Tested with 39 automated tests on generated folder trees, and run
 | Second internal volume | 1,533,578 | 10.19 s, 2.95 s | 7.3 MiB | 29.0 KiB |
 
 The first scan of the day on the largest volume took 20.7 s. Sizes were checked against a separate plain walk for 27 real targets and matched exactly.
+
+The table above is `dev scan`. The two newer commands on the same drives, defaults, one run each:
+
+| Command and volume | Read | Time | Peak memory |
+| --- | --- | ---: | ---: |
+| `usage`, system drive | 2,935,228 entries | 46.9 s | 23.2 MiB |
+| `usage`, external SSD | 822,373 entries | 5.9 s | 5.8 MiB |
+| `usage`, second internal volume | 1,608,024 entries | 15.8 s | 5.7 MiB |
+| `duplicates`, external SSD, 40 GB read budget | 28.5 GB in 3,313 files | 37.8 s | 16.4 MiB |
+
+`usage` is much slower than `dev scan` on a system drive because it lists the 481,000 folders of Windows, installed software and the user profile, which `dev scan` skips. Eight runs there took between 16 s and 56 s, and the very first was stopped after about three minutes.
 
 **Against the legacy tool, on generated trees.** Preliminary, from one development machine (Windows 11, 16 logical processors, NTFS on an external SSD, warm file cache). Repeat medians, including process start. Both programs reported exactly the same folders and sizes on both generated fixture trees.
 
@@ -188,11 +218,13 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 
 | Path | Contents |
 | --- | --- |
-| [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
 | [docs/volumes.md](docs/volumes.md) | `volumes`: the report and its fields |
-| [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The first run on real drives: numbers, checks, and what it found wrong |
+| [docs/usage.md](docs/usage.md) | `usage`: options, what is measured, file categories, every report field |
+| [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
+| [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
+| [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The runs on real drives: numbers, checks, and what they found wrong |
 | [docs/research.md](docs/research.md) | Design research: prior tools, Windows scanning, agent safety |
-| [skills/cleandrive/](skills/cleandrive/) | The Agent Skill, its report format and a worked example |
+| [skills/cleandrive/](skills/cleandrive/) | The Agent Skill, its report formats and worked examples |
 | [benchmarks/](benchmarks/) | Benchmark harnesses and method |
 | [AGENTS.md](AGENTS.md) | Development rules for people and agents working on this repository |
 

@@ -139,7 +139,7 @@ pub struct Tally {
 }
 
 impl Tally {
-    fn record(&mut self, error: &io::Error, folder: &Path) {
+    pub(crate) fn record(&mut self, error: &io::Error, folder: &Path) {
         let failure = match error.kind() {
             ErrorKind::PermissionDenied => {
                 self.access_denied += 1;
@@ -157,7 +157,7 @@ impl Tally {
         self.keep_sample(folder, failure);
     }
 
-    fn keep_sample(&mut self, folder: &Path, failure: Failure) {
+    pub(crate) fn keep_sample(&mut self, folder: &Path, failure: Failure) {
         let full = self.failed.len() == MAX_ERROR_SAMPLES;
         if full
             && self
@@ -187,7 +187,18 @@ impl Tally {
         self.failed.truncate(MAX_ERROR_SAMPLES);
     }
 
-    fn absorb(&mut self, other: Tally) {
+    /// Adds the error counts and samples of another tally, leaving it in place.
+    pub(crate) fn absorb_counts(&mut self, other: &Tally) {
+        self.access_denied += other.access_denied;
+        self.disappeared += other.disappeared;
+        self.other_errors += other.other_errors;
+        self.unvisited_directories += other.unvisited_directories;
+        for sample in &other.failed {
+            self.keep_sample(&sample.path, sample.failure);
+        }
+    }
+
+    pub(crate) fn absorb(&mut self, other: Tally) {
         self.directories += other.directories;
         self.links += other.links;
         self.not_local += other.not_local;

@@ -10,10 +10,14 @@
 
 use std::fmt::Write as _;
 
+use crate::category::Category;
+use crate::duplicates;
 use crate::rules::{self, Rule};
+use crate::sha256;
+use crate::survey::{FileRow, Survey};
 use crate::tier::{self, Clock, Verdict};
 use crate::volume::Volume;
-use crate::walk::{Limits, Outcome, Target};
+use crate::walk::{Limits, Outcome, Tally, Target};
 
 const SCAN_CAUTION: &str = "Targets are matched by folder name. A tier is a review priority \
 based on the evidence listed, not proof that removing a target is safe. Sizes are logical \
@@ -25,6 +29,17 @@ const TIER_2: &str = "Needs a person's review. 'why' lists what kept it out of t
 
 const VOLUMES_NOTE: &str = "Only fixed drives are asked for space. available_bytes is what \
 this user may use. low_space is true when under 5 percent or under 5 GiB is available.";
+
+const USAGE_CAUTION: &str = "Sizes are logical bytes of the files seen. A stale file is one \
+that was not written for stale_days; it may still be read or needed. Rows marked protected \
+belong to Windows or to installed software and are shown for size only. Nothing was changed.";
+
+const DUPLICATES_CAUTION: &str = "Files in a group have the same size and the same SHA-256, so \
+they hold the same bytes. That does not say which copy is the one in use, or that any copy is \
+unneeded: two projects may each need their own. Nothing was changed.";
+
+/// A duplicate group lists at most this many of its files.
+const MAX_GROUP_FILES: usize = 20;
 
 /// A volume is short of space below this many available bytes.
 const LOW_SPACE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -290,6 +305,321 @@ pub fn volumes(volumes: &[Volume]) -> String {
     json.text
 }
 
+/// Options that shaped a usage report, echoed back in it.
+pub struct UsageSettings {
+    pub stale_days: u64,
+    pub as_of_unix: u64,
+    pub top: u64,
+    pub folder_depth: u32,
+    pub max_entries: u64,
+}
+
+pub fn usage(root: &str, settings: &UsageSettings, survey: &Survey) -> String {
+    let tally = &survey.tally;
+    let total = &survey.folders[0];
+    let mut unrepresentable = 0_u64;
+
+    // Every folder below the root, largest first, then by path.
+    let mut folders: Vec<_> = survey.folders.iter().skip(1).collect();
+    folders.sort_unstable_by(|left, right| {
+        right
+            .bytes
+            .cmp(&left.bytes)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    let limit = usize::try_from(settings.top).unwrap_or(usize::MAX);
+
+    let mut json = Json::with_capacity(16 * 1024);
+    json.raw("{\"schema\":1,\"command\":\"usage\",\"status\":");
+    let status_at = json.text.len();
+    json.raw(",\n\"root\":");
+    json.string(root);
+    json.raw(",\"stale_days\":");
+    json.number(settings.stale_days);
+    json.raw(",\"as_of_unix\":");
+    json.number(settings.as_of_unix);
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\"folder_depth\":");
+    json.number(u64::from(settings.folder_depth));
+    json.raw(",\"max_entries\":");
+    json.number(settings.max_entries);
+    json.raw(",\n\"totals\":{\"files\":");
+    json.number(total.files);
+    json.raw(",\"bytes\":");
+    json.number(total.bytes);
+    json.raw(",\"bytes_text\":");
+    json.size_text(total.bytes);
+    json.raw("},\n\"folders\":[");
+    let mut listed = 0;
+    for folder in folders.iter().take(limit) {
+        let Some(path) = folder.path.to_str() else {
+            unrepresentable += 1;
+            continue;
+        };
+        json.raw(if listed == 0 { "\n" } else { ",\n" });
+        listed += 1;
+        json.raw("{\"path\":");
+        json.string(path);
+        json.raw(",\"size\":");
+        json.number(folder.bytes);
+        json.raw(",\"size_text\":");
+        json.size_text(folder.bytes);
+        json.raw(",\"files\":");
+        json.number(folder.files);
+        json.raw(",\"depth\":");
+        json.number(u64::from(folder.depth));
+        json.raw(",\"share_percent\":");
+        // Widened so that the multiplication cannot overflow.
+        let share = u128::from(folder.bytes) * 100 / u128::from(total.bytes).max(1);
+        json.number(u64::try_from(share).unwrap_or(100));
+        json.raw(",\"protected\":");
+        json.boolean(folder.protected);
+        json.raw("}");
+    }
+    json.raw(if listed == 0 { "]" } else { "\n]" });
+
+    json.raw(",\n\"largest_files\":[");
+    unrepresentable += json.file_rows(&survey.largest, settings.as_of_unix, true);
+    json.raw("],\n\"stale_files\":[");
+    unrepresentable += json.file_rows(&survey.stale, settings.as_of_unix, false);
+    let (stale_files, stale_bytes) =
+        survey
+            .categories
+            .iter()
+            .fold((0_u64, 0_u64), |(files, bytes), sum| {
+                (
+                    files + sum.stale_files,
+                    bytes.saturating_add(sum.stale_bytes),
+                )
+            });
+    json.raw("],\n\"stale_totals\":{\"files\":");
+    json.number(stale_files);
+    json.raw(",\"bytes\":");
+    json.number(stale_bytes);
+    json.raw(",\"bytes_text\":");
+    json.size_text(stale_bytes);
+    json.raw("},\n\"by_category\":{");
+    let mut first = true;
+    for category in Category::ALL {
+        let sum = survey.categories[category.index()];
+        if sum.files == 0 {
+            continue;
+        }
+        json.raw(if first { "\n" } else { ",\n" });
+        first = false;
+        json.string(category.as_str());
+        json.raw(":{\"files\":");
+        json.number(sum.files);
+        json.raw(",\"bytes\":");
+        json.number(sum.bytes);
+        json.raw(",\"bytes_text\":");
+        json.size_text(sum.bytes);
+        json.raw(",\"stale_files\":");
+        json.number(sum.stale_files);
+        json.raw(",\"stale_bytes\":");
+        json.number(sum.stale_bytes);
+        json.raw(",\"stale_text\":");
+        json.size_text(sum.stale_bytes);
+        json.raw("}");
+    }
+    json.raw(if first { "}" } else { "\n}" });
+
+    json.raw(",\n\"visited\":{\"directories\":");
+    json.number(tally.directories);
+    json.raw(",\"entries\":");
+    json.number(tally.entries);
+    json.raw("},\n\"pruned\":{\"links\":");
+    json.number(tally.links);
+    json.raw(",\"not_local\":");
+    json.number(tally.not_local);
+    json.raw("},\n\"protected_locations\":");
+    json.number(tally.protected);
+    json.raw(",\n");
+    json.errors(tally, unrepresentable);
+    json.raw(",\n\"entry_limit_reached\":");
+    json.boolean(survey.entry_limit_reached);
+    json.raw(",\n\"caution\":");
+    json.string(USAGE_CAUTION);
+    json.raw("}\n");
+
+    let complete = failures(tally) + unrepresentable == 0 && !survey.entry_limit_reached;
+    json.text.insert_str(
+        status_at,
+        if complete {
+            "\"complete\""
+        } else {
+            "\"partial\""
+        },
+    );
+    json.text
+}
+
+/// Options that shaped a duplicates report, echoed back in it.
+pub struct DuplicateSettings {
+    pub min_size: u64,
+    pub top: u64,
+    pub max_read_bytes: u64,
+    pub as_of_unix: u64,
+    pub max_entries: u64,
+}
+
+pub fn duplicates(
+    root: &str,
+    settings: &DuplicateSettings,
+    survey: &Survey,
+    found: &duplicates::Outcome,
+) -> String {
+    // Folder errors from the walk and file errors from reading, together.
+    let mut tally = Tally::default();
+    tally.absorb_counts(&survey.tally);
+    tally.absorb_counts(&found.tally);
+
+    // `--top 0` lists every group.
+    let limit = match settings.top {
+        0 => usize::MAX,
+        top => usize::try_from(top).unwrap_or(usize::MAX),
+    };
+    let mut unrepresentable = 0_u64;
+    let mut wasted = 0_u64;
+    let mut extra_copies = 0_u64;
+    let mut omitted_groups = 0_u64;
+    let mut omitted_wasted = 0_u64;
+    let mut rows = Json::with_capacity(8 * 1024);
+    let mut listed = 0_usize;
+
+    for group in &found.groups {
+        wasted = wasted.saturating_add(group.wasted_bytes());
+        extra_copies += u64::try_from(group.members.len() - 1).unwrap_or(u64::MAX);
+        if listed >= limit {
+            omitted_groups += 1;
+            omitted_wasted = omitted_wasted.saturating_add(group.wasted_bytes());
+            continue;
+        }
+        rows.raw(if listed == 0 { "\n" } else { ",\n" });
+        listed += 1;
+        rows.raw("{\"size\":");
+        rows.number(group.size);
+        rows.raw(",\"size_text\":");
+        rows.size_text(group.size);
+        rows.raw(",\"copies\":");
+        rows.number(u64::try_from(group.members.len()).unwrap_or(u64::MAX));
+        rows.raw(",\"wasted_bytes\":");
+        rows.number(group.wasted_bytes());
+        rows.raw(",\"wasted_text\":");
+        rows.size_text(group.wasted_bytes());
+        rows.raw(",\"sha256\":");
+        rows.string(&sha256::to_hex(&group.digest));
+        rows.raw(",\"files\":[");
+        let mut shown = 0_usize;
+        for member in group.members.iter().take(MAX_GROUP_FILES) {
+            let Some(path) = member.path.to_str() else {
+                unrepresentable += 1;
+                continue;
+            };
+            rows.raw(if shown == 0 { "\n " } else { ",\n " });
+            shown += 1;
+            rows.raw("{\"path\":");
+            rows.string(path);
+            rows.raw(",\"idle_days\":");
+            rows.number_or_null(tier::idle_days(member.written, settings.as_of_unix));
+            rows.raw("}");
+        }
+        rows.raw("],\"more_files\":");
+        let more = group.members.len().saturating_sub(MAX_GROUP_FILES);
+        rows.number(u64::try_from(more).unwrap_or(u64::MAX));
+        rows.raw("}");
+    }
+
+    let limits_hit =
+        survey.entry_limit_reached || survey.candidate_limit_reached || found.read_limit_reached;
+    let complete = failures(&tally) + unrepresentable + found.changed_files == 0 && !limits_hit;
+
+    let mut json = Json::with_capacity(rows.text.len() + 4096);
+    json.raw("{\"schema\":1,\"command\":\"duplicates\",\"status\":");
+    json.string(if complete { "complete" } else { "partial" });
+    json.raw(",\n\"root\":");
+    json.string(root);
+    json.raw(",\"min_size\":");
+    json.number(settings.min_size);
+    json.raw(",\"min_size_text\":");
+    json.size_text(settings.min_size);
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\"max_read_bytes\":");
+    json.number(settings.max_read_bytes);
+    json.raw(",\"as_of_unix\":");
+    json.number(settings.as_of_unix);
+    json.raw(",\"max_entries\":");
+    json.number(settings.max_entries);
+    json.raw(",\n\"totals\":{\"groups\":");
+    json.number(u64::try_from(found.groups.len()).unwrap_or(u64::MAX));
+    json.raw(",\"extra_copies\":");
+    json.number(extra_copies);
+    json.raw(",\"wasted_bytes\":");
+    json.number(wasted);
+    json.raw(",\"wasted_text\":");
+    json.size_text(wasted);
+    json.raw("},\n\"groups\":[");
+    json.raw(&rows.text);
+    json.raw(if listed == 0 { "]" } else { "\n]" });
+    json.raw(",\n\"omitted\":{\"groups\":");
+    json.number(omitted_groups);
+    json.raw(",\"wasted_bytes\":");
+    json.number(omitted_wasted);
+    json.raw(",\"wasted_text\":");
+    json.size_text(omitted_wasted);
+    json.raw("},\n\"read\":{\"candidate_files\":");
+    json.number(found.candidate_files);
+    json.raw(",\"candidate_bytes\":");
+    json.number(found.candidate_bytes);
+    json.raw(",\"candidate_text\":");
+    json.size_text(found.candidate_bytes);
+    json.raw(",\"hashed_files\":");
+    json.number(found.hashed_files);
+    json.raw(",\"hashed_bytes\":");
+    json.number(found.hashed_bytes);
+    json.raw(",\"hashed_text\":");
+    json.size_text(found.hashed_bytes);
+    json.raw("},\n\"skipped\":{\"hard_links\":");
+    json.number(found.hard_links);
+    json.raw(",\"changed_files\":");
+    json.number(found.changed_files);
+    json.raw(",\"unverified_sets\":");
+    json.number(found.unverified_sets);
+    json.raw(",\"unverified_bytes\":");
+    json.number(found.unverified_bytes);
+    json.raw(",\"unverified_text\":");
+    json.size_text(found.unverified_bytes);
+    json.raw("},\n\"visited\":{\"directories\":");
+    json.number(survey.tally.directories);
+    json.raw(",\"entries\":");
+    json.number(survey.tally.entries);
+    json.raw("},\n\"pruned\":{\"links\":");
+    json.number(survey.tally.links);
+    json.raw(",\"not_local\":");
+    json.number(survey.tally.not_local);
+    json.raw(",\"protected\":");
+    json.number(survey.tally.protected);
+    json.raw("},\n");
+    json.errors(&tally, unrepresentable);
+    json.raw(",\n\"read_limit_reached\":");
+    json.boolean(found.read_limit_reached);
+    json.raw(",\"candidate_limit_reached\":");
+    json.boolean(survey.candidate_limit_reached);
+    json.raw(",\"entry_limit_reached\":");
+    json.boolean(survey.entry_limit_reached);
+    json.raw(",\n\"caution\":");
+    json.string(DUPLICATES_CAUTION);
+    json.raw("}\n");
+    json.text
+}
+
+/// Everything in a tally that makes a report partial.
+fn failures(tally: &Tally) -> u64 {
+    tally.access_denied + tally.disappeared + tally.other_errors + tally.unvisited_directories
+}
+
 struct Json {
     text: String,
 }
@@ -362,6 +692,69 @@ impl Json {
             }
         }
         self.text.push('"');
+    }
+
+    /// Appends ranked file rows, one per line, and returns how many were
+    /// left out because their path is not valid Unicode.
+    fn file_rows(&mut self, rows: &[FileRow], as_of_unix: u64, with_protected: bool) -> u64 {
+        let mut skipped = 0;
+        let mut listed = 0;
+        for row in rows {
+            let Some(path) = row.path.to_str() else {
+                skipped += 1;
+                continue;
+            };
+            self.raw(if listed == 0 { "\n" } else { ",\n" });
+            listed += 1;
+            self.raw("{\"path\":");
+            self.string(path);
+            self.raw(",\"size\":");
+            self.number(row.size);
+            self.raw(",\"size_text\":");
+            self.size_text(row.size);
+            self.raw(",\"category\":");
+            self.string(row.category.as_str());
+            self.raw(",\"idle_days\":");
+            self.number_or_null(tier::idle_days(row.written, as_of_unix));
+            if with_protected {
+                self.raw(",\"protected\":");
+                self.boolean(row.protected);
+            }
+            self.raw("}");
+        }
+        if listed > 0 {
+            self.raw("\n");
+        }
+        skipped
+    }
+
+    /// Appends the `errors` and `error_samples` members.
+    fn errors(&mut self, tally: &Tally, unrepresentable: u64) {
+        self.raw("\"errors\":{\"access_denied\":");
+        self.number(tally.access_denied);
+        self.raw(",\"disappeared\":");
+        self.number(tally.disappeared);
+        self.raw(",\"other\":");
+        self.number(tally.other_errors);
+        self.raw(",\"unrepresentable_paths\":");
+        self.number(unrepresentable);
+        self.raw(",\"unvisited_directories\":");
+        self.number(tally.unvisited_directories);
+        self.raw("},\n\"error_samples\":[");
+        let mut first = true;
+        for sample in &tally.failed {
+            let Some(path) = sample.path.to_str() else {
+                continue;
+            };
+            self.raw(if first { "\n" } else { ",\n" });
+            first = false;
+            self.raw("{\"path\":");
+            self.string(path);
+            self.raw(",\"error\":");
+            self.string(sample.failure.as_str());
+            self.raw("}");
+        }
+        self.raw(if first { "]" } else { "\n]" });
     }
 
     fn target(&mut self, path: &str, target: &Target, verdict: &Verdict) {

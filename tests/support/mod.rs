@@ -52,6 +52,22 @@ impl Fixture {
         fs::write(&path, vec![b'x'; bytes]).expect("a fixture file should be writable");
     }
 
+    /// Writes a file with exactly these bytes.
+    pub fn file_with(&self, relative: &str, content: &[u8]) {
+        let path = self.path(relative);
+        let parent = path.parent().expect("a fixture file has a parent");
+        fs::create_dir_all(parent).expect("a fixture folder should be creatable");
+        fs::write(&path, content).expect("a fixture file should be writable");
+    }
+
+    /// Gives an existing file a second name. Both names share one storage.
+    pub fn hard_link(&self, existing: &str, new_name: &str) {
+        let path = self.path(new_name);
+        let parent = path.parent().expect("a fixture file has a parent");
+        fs::create_dir_all(parent).expect("a fixture folder should be creatable");
+        fs::hard_link(self.path(existing), path).expect("a hard link should be creatable");
+    }
+
     /// Creates an NTFS junction, which needs no special privilege.
     pub fn junction(&self, link: &str, destination: &str) {
         let status = Command::new("cmd")
@@ -311,6 +327,31 @@ pub fn dev_scan(root: &Path, options: &[&str]) -> Value {
     assert_eq!(run.status, Some(0), "stderr: {}", run.stderr);
     assert_eq!(run.stderr, "");
     parse_json(&run.stdout)
+}
+
+/// Runs `<command> <root> --json` with extra options and parses the report.
+/// Fails the test unless the command exits 0 with an empty stderr.
+pub fn report(command: &str, root: &Path, options: &[&str]) -> Value {
+    let mut arguments = vec![OsStr::new(command), root.as_os_str(), OsStr::new("--json")];
+    arguments.extend(options.iter().map(OsStr::new));
+    let run = cleandrive(arguments);
+    assert_eq!(run.status, Some(0), "stderr: {}", run.stderr);
+    assert_eq!(run.stderr, "");
+    parse_json(&run.stdout)
+}
+
+/// A reported path as a `/`-separated path relative to `root`.
+pub fn relative(path: &str, root: &Path) -> String {
+    let root = root.to_str().expect("a Unicode fixture root");
+    // A drive root such as `X:\` already ends with a separator.
+    let prefix = if root.ends_with('\\') {
+        root.to_string()
+    } else {
+        format!("{root}\\")
+    };
+    path.strip_prefix(&prefix)
+        .unwrap_or_else(|| panic!("path outside the root: {path}"))
+        .replace('\\', "/")
 }
 
 /// The report's targets as `relative/path -> size`, relative to `root`.

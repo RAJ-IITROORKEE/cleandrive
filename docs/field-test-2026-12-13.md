@@ -52,6 +52,54 @@ The spread between runs is large. It comes from the state of the file cache and 
 3. **Reports were too large for an agent.** One report listed 5,698 targets and was 1.3 MiB. A report now lists the 50 largest targets of each tier, gives the totals of what it left out, and sums every rule in `by_rule`. The same scan now produces 29 KiB.
 4. **Errors had no location.** A count of 84 said nothing about where. Reports now name up to ten failed folders.
 
+## Second round: `usage` and `duplicates`
+
+The two commands added in 0.5.0 were run on the same three volumes later the same day, read-only, with the machine in normal use. Again only aggregate numbers are recorded here.
+
+### `usage`, whole drives, defaults
+
+| Volume | Entries read | Folders listed | Time | Peak memory | Bytes seen | Stale, unprotected | Folders that could not be read |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| System drive | 2,935,228 | 481,208 | 46.9 s | 23.2 MiB | 279.0 GB | 5.8 GB | 147 |
+| External SSD | 822,373 | 106,988 | 5.9 s | 5.8 MiB | 86.7 GB | 18.7 GB | 86 |
+| Second internal volume | 1,608,024 | 182,410 | 15.8 s | 5.7 MiB | 118.1 GB | 14.1 GB | 2 |
+
+All three reports are `partial` because of the unreadable folders.
+
+- **The system drive is slow and the time varies a lot.** `usage` lists the folders that `dev scan` skips, and Windows, installed software and the user profile hold 481,000 of them. Eight complete runs took between 16.3 s and 55.8 s, with 2 to 16 threads and no clear winner: 16.3 s and 29.1 s with 4 threads, 42.9 s and 46.9 s with 8, 55.8 s with 16. Other work on the machine moved the result more than the thread count did, so the default of 8 was left alone.
+- **The very first run on the system drive was stopped after about three minutes** while it was still going. The cause was not established; a cold file cache is the likely one, since every later run finished. It is listed below as an open point.
+- **Where the space is, on the system drive:** 149.2 GB of the 279.0 GB seen is in the user profile. `AppData` holds 66.3 GB, and three tool dot-folders hold 66.3 GB between them; one of them, the data folder of an AI coding agent, is 32.8 GB in 520,636 files. All of this is protected, so `dev scan` never looks at it and `usage` shows it for size only.
+
+### `duplicates`, external SSD
+
+Files of 1 MB or more: 8,687 candidates, 73.6 GB.
+
+| Read budget | Files read in full | Groups | Extra copies | Space in extra copies | Left unverified | Time | Peak memory |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 8 GB | 214, 8.0 GB | 51 | 151 | 5.0 GB | 1,133 sets, 20.5 GB | 25.8 s | - |
+| 40 GB | 3,313, 28.5 GB | 1,174 | 2,103 | 17.4 GB | none | 37.8 s | 16.4 MiB |
+
+144 extra names of hard-linked files were recognised and not counted. The 40 GB run read at about 750 MB per second; part of that came from the file cache, because 8 GB of the same files had been read minutes earlier.
+
+### Checks on correctness
+
+- **`usage` against a plain walk.** A separate Python walk of the whole external SSD added up the same 93,100,372,710 bytes in 715,299 files, the same totals for all ten top-level folders, and the same 30 largest files in the same order. It took 11.6 s; `usage` took 1.65 s with the cache warm.
+- **`duplicates` against a separate finder.** On one 13 GB folder, a Python script grouped files by size, SHA-256 from `hashlib` and file identity. It found 422 groups; `duplicates` reported the same 422, with the same digest and the same files in every group. Python took 35.7 s, `duplicates` 10.3 s.
+- **Digests.** For the 30 groups that waste the most on the drive, the SHA-256 of every listed file was computed again with `hashlib`. All 30 groups agreed.
+- **Tests.** 69 automated tests passed on the final build, and the parity check against the legacy tool's `dev scan` results still passed.
+
+### What the second round found, and what changed
+
+1. **An unverified set had no size.** With a budget of 8 GB, 1,140 sets were left unread and the report gave no idea how much reading they stood for. It now gives `unverified_bytes`, so the next run can be given the budget it needs.
+2. **One sample was a weak filter in principle, but not in practice here.** The first step compared only the opening 64 KiB. Files with a shared header would all go on to a full read. The step now also samples the middle and the end. On this drive that removed 7 of 1,140 sets: nearly every set that passes the first sample is a real copy.
+3. **The default budget of 20 GB was too small for this drive**, which needed 28.5 GB. The default was kept, because reading 20 GB already takes minutes on a slow disk; the report says what is missing.
+
+### Open points from the second round
+
+- The first `usage` run on a system drive can take minutes, and nothing bounds it by time. A `--max-seconds` budget that ends the walk with a `partial` report would suit agents, whose tool calls have time limits.
+- Tool dot-folders in the user profile are among the largest things on this machine and are invisible to `dev scan`. Knowing the cache layout of the common tools is the way to say something useful about them.
+- `duplicates` was not run on the system drive or on a hard disk, and never against cloud placeholders.
+
 ## What this test does not show
 
 - It is one machine, one user account, NTFS only, with a warm or partly warm cache.

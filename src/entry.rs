@@ -38,6 +38,12 @@ pub enum EntryKind {
     NotLocal,
 }
 
+/// Whether Windows marks the entry as its own: hidden and system together.
+/// For a file this is how `pagefile.sys` and `hiberfil.sys` are marked.
+pub fn is_os_owned(metadata: &Metadata) -> bool {
+    metadata.file_attributes() & OS_OWNED == OS_OWNED
+}
+
 pub fn classify(metadata: &Metadata) -> EntryKind {
     let attributes = metadata.file_attributes();
     if attributes & REPARSE_POINT != 0 {

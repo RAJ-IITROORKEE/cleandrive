@@ -85,7 +85,7 @@ pub fn judge(target: &Target, project: &Project, clock: &Clock) -> Verdict {
 
 /// Whole days between a Windows file time and the clock. A write that lies
 /// in the future counts as zero days ago.
-fn idle_days(newest_write: u64, as_of_unix: u64) -> Option<u64> {
+pub fn idle_days(newest_write: u64, as_of_unix: u64) -> Option<u64> {
     if newest_write == 0 {
         return None;
     }
