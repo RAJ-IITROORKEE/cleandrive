@@ -202,7 +202,9 @@ const PROTECTED_AT_DRIVE_ROOT: [&str; 14] = [
 ];
 
 /// Inside a user profile, `AppData` holds installed tools, their settings
-/// and their data.
+/// and their data. So does every folder whose name starts with a dot:
+/// `.vscode` holds editor extensions, `.cargo` and `.rustup` a toolchain,
+/// `.codex` and `.claude` agent data, `.local` and `.cache` tool state.
 const PROTECTED_IN_USER_PROFILE: &str = "AppData";
 
 const USER_PROFILES: &str = "Users";
@@ -245,7 +247,9 @@ pub fn is_protected_child(place: Place, name: &str) -> bool {
         Place::DriveRoot => PROTECTED_AT_DRIVE_ROOT
             .iter()
             .any(|protected| name.eq_ignore_ascii_case(protected)),
-        Place::UserProfile => name.eq_ignore_ascii_case(PROTECTED_IN_USER_PROFILE),
+        Place::UserProfile => {
+            name.eq_ignore_ascii_case(PROTECTED_IN_USER_PROFILE) || name.starts_with('.')
+        }
         Place::Elsewhere => false,
     }
 }

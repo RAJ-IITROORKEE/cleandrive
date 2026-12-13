@@ -20,6 +20,9 @@ fn system_drive(name: &str) -> Fixture {
     fixture.file("ProgramData/pkg/dist/d.js", 14);
     fixture.file("$Recycle.Bin/S-1-5-21/dist/e.js", 15);
     fixture.file("Users/alice/AppData/Roaming/npm/node_modules/f.js", 16);
+    fixture.file("Users/alice/.vscode/extensions/theme/package.json", 30);
+    fixture.file("Users/alice/.vscode/extensions/theme/node_modules/j.js", 19);
+    fixture.file("Users/alice/.cargo/registry/cache/dist/k.crate", 20);
     fixture.file("Users/alice/projects/shop/package.json", 30);
     fixture.file("Users/alice/projects/shop/node_modules/pkg/g.js", 700);
     fixture.file("Recovered/dist/h.js", 17);
@@ -47,9 +50,10 @@ fn a_drive_root_scan_skips_windows_and_installed_software() {
         .into_iter()
         .collect()
     );
-    // Windows, Program Files, Program Files (x86), ProgramData, $Recycle.Bin
-    // and AppData by name; `Recovered` because it is hidden and system.
-    assert_eq!(report.get("pruned").get("protected").as_u64(), 7);
+    // Windows, Program Files, Program Files (x86), ProgramData and
+    // $Recycle.Bin at the top of the drive; AppData, .vscode and .cargo in
+    // the user profile; `Recovered` because it is hidden and system.
+    assert_eq!(report.get("pruned").get("protected").as_u64(), 9);
     assert_eq!(report.get("status").as_str(), "complete");
 }
 
@@ -60,6 +64,9 @@ fn protected_names_only_count_in_their_place() {
     fixture.file("backup/Windows/dist/a.js", 5);
     fixture.file("backup/AppData/dist/b.js", 6);
     fixture.file("Users/alice/Desktop/AppData/dist/c.js", 7);
+    // A dot-folder is only protected directly inside a user profile.
+    fixture.file("work/app/.config/dist/d.js", 8);
+    fixture.file("Users/alice/projects/.tools/dist/e.js", 9);
     let drive = fixture.as_drive();
     let root = drive.root();
 
@@ -71,6 +78,8 @@ fn protected_names_only_count_in_their_place() {
             ("backup/Windows/dist".to_string(), 5),
             ("backup/AppData/dist".to_string(), 6),
             ("Users/alice/Desktop/AppData/dist".to_string(), 7),
+            ("work/app/.config/dist".to_string(), 8),
+            ("Users/alice/projects/.tools/dist".to_string(), 9),
         ]
         .into_iter()
         .collect()
@@ -92,6 +101,8 @@ fn a_folder_inside_a_protected_location_is_refused() {
         drive.path("ProgramData/pkg"),
         drive.path("Users/alice/AppData"),
         drive.path("Users/alice/AppData/Roaming/npm"),
+        drive.path("Users/alice/.vscode"),
+        drive.path("Users/alice/.vscode/extensions/theme"),
         drive.path("Recovered"),
         drive.path("Recovered/inner"),
     ];

@@ -47,8 +47,9 @@ impl Refusal {
                 "the drive is a network or optical drive, or the letter is not in use"
             }
             Refusal::Protected => {
-                "the folder belongs to Windows or to installed software \
-                 (Windows, Program Files, ProgramData, AppData and similar)"
+                "the folder belongs to Windows, to installed software or to a tool \
+                 (Windows, Program Files, ProgramData, AppData, or a dot-folder \
+                 in a user profile such as .vscode)"
             }
             Refusal::NotFound => "the folder does not exist",
             Refusal::NotADirectory => "the path is not a folder",
@@ -105,6 +106,17 @@ pub fn resolve_root(input: &OsStr) -> Result<PathBuf, Refusal> {
         }
     }
     Ok(absolute)
+}
+
+/// Whether a folder above `root` holds a `.git`, `.svn` or `.hg` entry, which
+/// puts `root` inside a version-controlled project. `root` itself is not
+/// checked here; the walk sees its entries when it lists it.
+pub fn is_inside_repository(root: &Path) -> bool {
+    root.ancestors().skip(1).any(|folder| {
+        [".git", ".svn", ".hg"]
+            .iter()
+            .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
+    })
 }
 
 /// Reads the attributes of the path itself, never of a link's destination.

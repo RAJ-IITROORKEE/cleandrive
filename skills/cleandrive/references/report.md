@@ -26,13 +26,16 @@ One top-level member per line, one target per line.
 | `root` | The absolute folder or drive root that was scanned. |
 | `max_depth`, `max_entries` | The limits that were used. |
 | `inactive_days`, `as_of_unix` | The idle period, and the moment ages were measured from. |
+| `top` | How many targets of each tier are listed. 0 means all. |
 | `totals` | `targets`, `logical_bytes`, `files`, and per tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
-| `targets[]` | `path`, `size`, `files`, `rule`, `tier`, `why`, `idle_days`, `manifest`, `complete`. Largest first. |
-| `rules` | Legend for the rules that matched: `category`, `description`, `regenerate`. |
+| `targets[]` | `path`, `size`, `files`, `rule`, `tier`, `why`, `idle_days`, `manifest`, `complete`. Tier 1 first, then tier 2; largest first within a tier; at most `top` per tier. |
+| `omitted` | What `top` left out of `targets`: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. |
+| `by_rule` | For every rule that matched, over all targets whether listed or not: `targets`, `bytes`, `tier1_targets`, `tier1_bytes`, and the rule's `category`, `description` and `regenerate`. |
 | `tiers` | One sentence for each tier. |
 | `visited` | `directories` listed and `entries` seen. |
 | `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `protected`, `beyond_depth`. These do not make a report partial. |
 | `errors` | `access_denied`, `disappeared`, `other`, `unrepresentable_paths`, `unvisited_directories`. Any non-zero value makes the report partial. |
+| `error_samples[]` | Up to ten folders that failed, each with `path` and `error`. The counts in `errors` are always complete. |
 | `entry_limit_reached` | True when `--max-entries` stopped the scan early. |
 | `caution` | A reminder of what a tier and a size do and do not mean. |
 
@@ -40,7 +43,7 @@ One top-level member per line, one target per line.
 
 A tier is a review priority. It is never permission to delete.
 
-**Tier 1** needs all three: the target regenerates by evidence (a cache, or a matching manifest sits beside it), no file in its project was written for `inactive_days`, and everything was fully read. `why` is `["regenerable","idle"]`.
+**Tier 1** needs all four: the target regenerates by evidence (a cache, or a matching manifest sits beside it), its project is under version control (a `.git`, `.svn` or `.hg` in the project folder or above it), no file in the project was written for `inactive_days`, and everything was fully read. `why` is `["regenerable","version-controlled","idle"]`.
 
 **Tier 2** is everything else. `why` lists what kept it out of tier 1:
 
@@ -48,6 +51,7 @@ A tier is a review priority. It is never permission to delete.
 | --- | --- |
 | `review-rule` | The folder name alone says too little; it may hold hand-written files or the only copy of something. |
 | `no-manifest` | Nothing beside it shows how to produce it again. |
+| `not-version-controlled` | It is not inside a version-controlled project, so it may be part of an installed tool or an extension. |
 | `active` | A file in the project was written recently, so the project looks in use. |
 | `unknown-age` | No file was found to judge its age. |
 | `incomplete-evidence` | Part of it could not be read, so a recent file may have gone unseen. |
@@ -62,6 +66,7 @@ What the evidence does not show:
 - Idle means no file was written. A project that is only run or read looks idle.
 - A copied folder keeps its old write times, so a recent copy can look idle.
 - A manifest shows what the folder was probably built from, not that the build still works.
+- Version control shows the folder is someone's project, not that the work is committed or pushed. A tool installed by cloning its repository also counts.
 
 ## Categories
 

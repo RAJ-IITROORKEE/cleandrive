@@ -137,7 +137,8 @@ $temp = Join-Path $results 'tmp'
 Write-Host "Fixture: $($plan.Files.Count) files, $logicalBytes logical bytes, $($plan.Targets.Count) targets. Raw output: $results"
 
 $rows = @(foreach ($count in [int[]]$Workers.Split(',')) {
-    $arguments = [string[]](@('dev', 'scan', $fixture, '--json', '--depth', '4', '--workers', [string]$count) + $ExtraArguments)
+    # `--top 0` lists every target, so each sample can be checked against the whole plan.
+    $arguments = [string[]](@('dev', 'scan', $fixture, '--json', '--depth', '4', '--top', '0', '--workers', [string]$count) + $ExtraArguments)
     $samples = @(for ($i = 0; $i -le $Runs; $i++) {
         $sample = [CleanDriveBenchmark.WindowsProcess]::Measure($executable, $arguments, $fixture, $temp)
         if ($sample.ExitCode -ne 0) { throw "Scanner exited $($sample.ExitCode) with $count workers." }

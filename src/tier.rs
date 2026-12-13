@@ -1,8 +1,10 @@
 //! Policy: turns what the walk observed about a target into a tier.
 //!
-//! Tier 1 means all three of these hold:
+//! Tier 1 means all four of these hold:
 //! - the rule's category regenerates, and for dependencies and build output
 //!   a matching manifest sits beside the target;
+//! - the target's project is under version control, which is what tells a
+//!   developer's project from an installed tool or an editor extension;
 //! - no file in the target's project was written for the idle period;
 //! - the target and everything the evidence rests on was fully read.
 //!
@@ -52,6 +54,9 @@ pub fn judge(target: &Target, project: &Project, clock: &Clock) -> Verdict {
             }
         }
     }
+    if !project.version_controlled {
+        blockers.push("not-version-controlled");
+    }
     match idle_days {
         None => blockers.push("unknown-age"),
         Some(days) if days < clock.inactive_days => blockers.push("active"),
@@ -64,7 +69,7 @@ pub fn judge(target: &Target, project: &Project, clock: &Clock) -> Verdict {
     if blockers.is_empty() {
         Verdict {
             tier: 1,
-            why: vec!["regenerable", "idle"],
+            why: vec!["regenerable", "version-controlled", "idle"],
             idle_days,
             manifest,
         }

@@ -6,10 +6,10 @@
 //! is kept in memory: only the matched targets, one small record per folder
 //! that holds a target, and the folders still waiting to be listed.
 //!
-//! While it searches, the walk also notes two pieces of evidence for the
-//! tiers: which manifest files sit beside a target, and the newest write
-//! time anywhere in the target's project. Both come from listings that are
-//! needed anyway.
+//! While it searches, the walk also notes the evidence for the tiers: which
+//! manifest files sit beside a target, whether the project is under version
+//! control, and the newest write time anywhere in the project. All of it
+//! comes from listings that are needed anyway.
 //!
 //! A small pool of threads shares one last-in, first-out queue of folders.
 //! Taking the newest folder first keeps the walk depth-first, which keeps the
@@ -38,6 +38,9 @@ const ENTRY_BATCH: u64 = 1024;
 
 /// A worker never recurses, so it needs far less than the default stack.
 const WORKER_STACK_BYTES: usize = 256 * 1024;
+
+/// How many failed folders a report names. The counts are always complete.
+pub const MAX_ERROR_SAMPLES: usize = 10;
 
 pub struct Limits {
     /// Folder levels searched below the root. The root's own entries are level 0.
@@ -69,12 +72,38 @@ pub struct Project {
     parent: Option<usize>,
     /// Manifest files seen directly inside the folder.
     pub manifests: ManifestSet,
+    /// True when the folder, or a folder above it, holds a `.git`, `.svn` or
+    /// `.hg` entry.
+    pub version_controlled: bool,
     /// Newest last-write time of any file seen in the folder or below it,
     /// inside targets included. Zero when no file was seen.
     pub newest_write: u64,
     /// False when part of the folder's subtree was not read (an error, the
     /// depth limit or the entry budget), so a newer file may exist unseen.
     pub evidence_complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    AccessDenied,
+    Disappeared,
+    Other,
+}
+
+impl Failure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Failure::AccessDenied => "access_denied",
+            Failure::Disappeared => "disappeared",
+            Failure::Other => "other",
+        }
+    }
+}
+
+/// A folder that could not be listed, or in which an entry could not be read.
+pub struct FailedFolder {
+    pub path: PathBuf,
+    pub failure: Failure,
 }
 
 #[derive(Default)]
@@ -87,8 +116,8 @@ pub struct Tally {
     pub not_local: u64,
     /// `.git`, `.svn` and `.hg` folders: counted, never entered.
     pub version_control: u64,
-    /// Windows and installed-software locations, and folders marked hidden
-    /// and system: counted, never entered.
+    /// Windows, installed-software and tool locations, and folders marked
+    /// hidden and system: counted, never entered.
     pub protected: u64,
     /// Folders below the depth limit that were therefore not searched.
     pub beyond_depth: u64,
@@ -98,18 +127,62 @@ pub struct Tally {
     pub other_errors: u64,
     /// Folders left unread because the entry budget ran out.
     pub unvisited_directories: u64,
+    /// The failed folders that sort first by path, at most
+    /// `MAX_ERROR_SAMPLES`. Keeping the smallest paths makes the selection
+    /// the same however the work was spread over threads.
+    pub failed: Vec<FailedFolder>,
 }
 
 impl Tally {
-    fn record(&mut self, error: &io::Error) {
-        match error.kind() {
-            ErrorKind::PermissionDenied => self.access_denied += 1,
-            ErrorKind::NotFound => self.disappeared += 1,
-            _ => self.other_errors += 1,
-        }
+    fn record(&mut self, error: &io::Error, folder: &Path) {
+        let failure = match error.kind() {
+            ErrorKind::PermissionDenied => {
+                self.access_denied += 1;
+                Failure::AccessDenied
+            }
+            ErrorKind::NotFound => {
+                self.disappeared += 1;
+                Failure::Disappeared
+            }
+            _ => {
+                self.other_errors += 1;
+                Failure::Other
+            }
+        };
+        self.keep_sample(folder, failure);
     }
 
-    fn absorb(&mut self, other: &Tally) {
+    fn keep_sample(&mut self, folder: &Path, failure: Failure) {
+        let full = self.failed.len() == MAX_ERROR_SAMPLES;
+        if full
+            && self
+                .failed
+                .last()
+                .is_some_and(|last| folder >= last.path.as_path())
+        {
+            return;
+        }
+        let position = self
+            .failed
+            .partition_point(|kept| kept.path.as_path() < folder);
+        if self
+            .failed
+            .get(position)
+            .is_some_and(|kept| kept.path == folder)
+        {
+            return;
+        }
+        self.failed.insert(
+            position,
+            FailedFolder {
+                path: folder.to_path_buf(),
+                failure,
+            },
+        );
+        self.failed.truncate(MAX_ERROR_SAMPLES);
+    }
+
+    fn absorb(&mut self, other: Tally) {
         self.directories += other.directories;
         self.links += other.links;
         self.not_local += other.not_local;
@@ -120,6 +193,9 @@ impl Tally {
         self.disappeared += other.disappeared;
         self.other_errors += other.other_errors;
         self.unvisited_directories += other.unvisited_directories;
+        for sample in other.failed {
+            self.keep_sample(&sample.path, sample.failure);
+        }
     }
 }
 
@@ -131,16 +207,19 @@ pub struct Outcome {
 }
 
 /// Walks `root`, which `scope::resolve_root` has already accepted.
-pub fn scan(root: &Path, limits: &Limits) -> Outcome {
+/// `inside_repository` says whether a folder above `root` is under version
+/// control.
+pub fn scan(root: &Path, inside_repository: bool, limits: &Limits) -> Outcome {
     let shared = Shared {
         limits,
         queue: Mutex::new(Queue {
             jobs: vec![Job {
                 path: root.to_path_buf(),
-                purpose: Purpose::Discover {
+                purpose: Purpose::Discover(Search {
                     depth: 0,
                     scope: None,
-                },
+                    version_controlled: inside_repository,
+                }),
             }],
             active: 0,
         }),
@@ -165,7 +244,7 @@ pub fn scan(root: &Path, limits: &Limits) -> Outcome {
         let mut tally = shared.work();
         for helper in helpers {
             match helper.join() {
-                Ok(other) => tally.absorb(&other),
+                Ok(other) => tally.absorb(other),
                 Err(payload) => panic::resume_unwind(payload),
             }
         }
@@ -212,11 +291,20 @@ fn settle_evidence(targets: &[Target], projects: &mut [Project]) {
     }
 }
 
+/// What a folder outside any target inherits from the folders above it.
+#[derive(Clone, Copy)]
+struct Search {
+    depth: u32,
+    /// The nearest project above, whose evidence this folder's files belong to.
+    scope: Option<usize>,
+    /// Whether a folder above holds a version-control entry.
+    version_controlled: bool,
+}
+
 #[derive(Clone, Copy)]
 enum Purpose {
-    /// Look for folders whose name matches a rule. `scope` is the nearest
-    /// project above, whose evidence this folder's files belong to.
-    Discover { depth: u32, scope: Option<usize> },
+    /// Look for folders whose name matches a rule.
+    Discover(Search),
     /// Add up everything below a matched folder.
     Measure { target: usize },
 }
@@ -263,8 +351,8 @@ struct Listing {
     files: u64,
     /// Newest last-write time of a file in this folder.
     newest_write: u64,
-    /// False when an entry could not be read or the budget cut the listing short.
-    intact: bool,
+    /// True when an entry could not be read or the budget cut the listing short.
+    broken: bool,
 }
 
 impl Shared<'_> {
@@ -280,18 +368,16 @@ impl Shared<'_> {
                     Ok(reader) => {
                         tally.directories += 1;
                         match job.purpose {
-                            Purpose::Discover { depth, scope } => {
-                                self.discover(
-                                    &job.path, reader, depth, scope, &mut tally, &mut next,
-                                );
+                            Purpose::Discover(search) => {
+                                self.discover(&job.path, reader, search, &mut tally, &mut next);
                             }
                             Purpose::Measure { target } => {
-                                self.measure(reader, target, &mut tally, &mut next);
+                                self.measure(&job.path, reader, target, &mut tally, &mut next);
                             }
                         }
                     }
                     Err(error) => {
-                        tally.record(&error);
+                        tally.record(&error, &job.path);
                         self.mark_unread(job.purpose);
                     }
                 }
@@ -341,17 +427,14 @@ impl Shared<'_> {
         &self,
         folder: &Path,
         reader: ReadDir,
-        depth: u32,
-        scope: Option<usize>,
+        search: Search,
         tally: &mut Tally,
         next: &mut Vec<Job>,
     ) {
         let place = Place::of(folder);
-        let mut listing = Listing {
-            intact: true,
-            ..Listing::default()
-        };
+        let mut listing = Listing::default();
         let mut manifests = ManifestSet::default();
+        let mut version_controlled = search.version_controlled;
         let mut matched: Vec<(PathBuf, &'static Rule)> = Vec::new();
         let mut to_search: Vec<PathBuf> = Vec::new();
         let mut unsearched = false;
@@ -364,8 +447,8 @@ impl Shared<'_> {
             let (entry, metadata) = match listed {
                 Ok(listed) => listed,
                 Err(error) => {
-                    tally.record(&error);
-                    listing.intact = false;
+                    tally.record(&error, folder);
+                    listing.broken = true;
                     continue;
                 }
             };
@@ -383,16 +466,19 @@ impl Shared<'_> {
                     listing.newest_write = listing.newest_write.max(metadata.last_write_time());
                     if let Some(name) = name {
                         manifests.note(name);
+                        // A Git worktree or submodule has a `.git` file.
+                        version_controlled |= rules::is_version_control(name);
                     }
                 }
                 EntryKind::Directory => {
                     if name.is_some_and(rules::is_version_control) {
                         tally.version_control += 1;
+                        version_controlled = true;
                     } else if name.is_some_and(|name| rules::is_protected_child(place, name)) {
                         tally.protected += 1;
                     } else if let Some(rule) = name.and_then(rules::match_directory) {
                         matched.push((entry.path(), rule));
-                    } else if depth < self.limits.max_depth {
+                    } else if search.depth < self.limits.max_depth {
                         to_search.push(entry.path());
                     } else {
                         tally.beyond_depth += 1;
@@ -403,16 +489,17 @@ impl Shared<'_> {
         }
         self.count_entries(listing.uncounted);
 
-        let evidence_complete = listing.intact && !unsearched;
+        let evidence_complete = !listing.broken && !unsearched;
         let scope = if matched.is_empty() {
-            self.note_evidence(scope, listing.newest_write, evidence_complete);
-            scope
+            self.note_evidence(search.scope, listing.newest_write, evidence_complete);
+            search.scope
         } else {
             let mut found = lock(&self.found);
             let project = found.projects.len();
             found.projects.push(Project {
-                parent: scope,
+                parent: search.scope,
                 manifests,
+                version_controlled,
                 newest_write: listing.newest_write,
                 evidence_complete,
             });
@@ -435,22 +522,28 @@ impl Shared<'_> {
             Some(project)
         };
 
+        let below = Search {
+            depth: search.depth + 1,
+            scope,
+            version_controlled,
+        };
         next.extend(to_search.into_iter().map(|path| Job {
             path,
-            purpose: Purpose::Discover {
-                depth: depth + 1,
-                scope,
-            },
+            purpose: Purpose::Discover(below),
         }));
     }
 
     /// Lists a folder inside a target: adds up its files and queues its
     /// folders. Nothing inside a target is matched again.
-    fn measure(&self, reader: ReadDir, target: usize, tally: &mut Tally, next: &mut Vec<Job>) {
-        let mut listing = Listing {
-            intact: true,
-            ..Listing::default()
-        };
+    fn measure(
+        &self,
+        folder: &Path,
+        reader: ReadDir,
+        target: usize,
+        tally: &mut Tally,
+        next: &mut Vec<Job>,
+    ) {
+        let mut listing = Listing::default();
 
         for item in reader {
             if self.over_budget(&mut listing) {
@@ -460,8 +553,8 @@ impl Shared<'_> {
             let (entry, metadata) = match listed {
                 Ok(listed) => listed,
                 Err(error) => {
-                    tally.record(&error);
-                    listing.intact = false;
+                    tally.record(&error, folder);
+                    listing.broken = true;
                     continue;
                 }
             };
@@ -478,7 +571,7 @@ impl Shared<'_> {
                             .bytes
                             .checked_add(metadata.len())
                             .unwrap_or_else(|| {
-                                listing.intact = false;
+                                listing.broken = true;
                                 u64::MAX
                             });
                 }
@@ -501,7 +594,7 @@ impl Shared<'_> {
                 target.complete = false;
             }
         }
-        target.complete &= listing.intact;
+        target.complete &= !listing.broken;
     }
 
     /// Counts one more entry and, once per batch, checks the entry budget.
@@ -513,9 +606,7 @@ impl Shared<'_> {
         }
         let spent = self.count_entries(listing.uncounted);
         listing.uncounted = 0;
-        if spent {
-            listing.intact = false;
-        }
+        listing.broken |= spent;
         spent
     }
 
@@ -550,11 +641,11 @@ impl Shared<'_> {
         let mut found = lock(&self.found);
         match purpose {
             Purpose::Measure { target } => found.targets[target].complete = false,
-            Purpose::Discover {
+            Purpose::Discover(Search {
                 scope: Some(project),
                 ..
-            } => found.projects[project].evidence_complete = false,
-            Purpose::Discover { scope: None, .. } => {}
+            }) => found.projects[project].evidence_complete = false,
+            Purpose::Discover(Search { scope: None, .. }) => {}
         }
     }
 }

@@ -19,8 +19,8 @@ const SCAN_CAUTION: &str = "Targets are matched by folder name. A tier is a revi
 based on the evidence listed, not proof that removing a target is safe. Sizes are logical \
 bytes of the files seen, not a promise of space that would be freed. Nothing was changed.";
 
-const TIER_1: &str = "Regenerable by evidence (a cache, or a manifest sits beside it), no file \
-in its project written for inactive_days, and fully read.";
+const TIER_1: &str = "Regenerable by evidence (a cache, or a manifest sits beside it), inside \
+a version-controlled project, no file in that project written for inactive_days, and fully read.";
 const TIER_2: &str = "Needs a person's review. 'why' lists what kept it out of tier 1.";
 
 const VOLUMES_NOTE: &str = "Only fixed drives are asked for space. available_bytes is what \
@@ -37,46 +37,60 @@ struct TierTotal {
     bytes: u64,
 }
 
-pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, outcome: Outcome) -> String {
+#[derive(Default)]
+struct RuleTotal {
+    targets: u64,
+    bytes: u64,
+    tier1_targets: u64,
+    tier1_bytes: u64,
+}
+
+pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: Outcome) -> String {
     let Outcome {
-        mut targets,
+        targets,
         projects,
         tally,
         entry_limit_reached,
     } = outcome;
 
-    // Largest first; equal sizes in path order so the report is repeatable.
-    targets.sort_unstable_by(|left, right| {
-        right
-            .logical_bytes
-            .cmp(&left.logical_bytes)
+    // Judge every target, then order them: tier 1 first, largest first, and
+    // equal sizes in path order so the report is repeatable.
+    let mut judged: Vec<(&Target, Verdict)> = targets
+        .iter()
+        .map(|target| {
+            (
+                target,
+                tier::judge(target, &projects[target.project], clock),
+            )
+        })
+        .collect();
+    judged.sort_unstable_by(|(left, left_verdict), (right, right_verdict)| {
+        left_verdict
+            .tier
+            .cmp(&right_verdict.tier)
+            .then_with(|| right.logical_bytes.cmp(&left.logical_bytes))
             .then_with(|| left.path.cmp(&right.path))
     });
 
-    let mut rows = Json::with_capacity(targets.len() * 220);
-    let mut reported = 0_u64;
+    let mut rows = Json::with_capacity(4096);
+    let mut listed = 0_u64;
     let mut unrepresentable = 0_u64;
     let mut total_bytes = 0_u64;
     let mut total_files = 0_u64;
     let mut tiers = [TierTotal::default(), TierTotal::default()];
+    let mut omitted = [TierTotal::default(), TierTotal::default()];
     let mut all_exact = true;
-    let mut used: Vec<&'static Rule> = Vec::new();
+    let mut by_rule: Vec<(&'static Rule, RuleTotal)> = Vec::new();
 
-    for target in &targets {
+    for (target, verdict) in &judged {
         // A path that is not valid Unicode cannot be written exactly. It is
         // counted as an error instead of being altered silently.
         let Some(path) = target.path.to_str() else {
             unrepresentable += 1;
             continue;
         };
-        let verdict = tier::judge(target, &projects[target.project], clock);
-        if reported > 0 {
-            rows.raw(",\n");
-        }
-        rows.target(path, target, &verdict);
-        reported += 1;
-
-        let tier_total = &mut tiers[usize::from(verdict.tier != 1)];
+        let tier_index = usize::from(verdict.tier != 1);
+        let tier_total = &mut tiers[tier_index];
         tier_total.targets += 1;
         tier_total.bytes = tier_total.bytes.saturating_add(target.logical_bytes);
         total_files = total_files.saturating_add(target.files);
@@ -87,9 +101,34 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, outcome: Outcome) ->
                 u64::MAX
             });
         all_exact &= target.complete;
-        if !used.iter().any(|rule| std::ptr::eq(*rule, target.rule)) {
-            used.push(target.rule);
+
+        let position = by_rule
+            .iter()
+            .position(|(rule, _)| std::ptr::eq(*rule, target.rule))
+            .unwrap_or_else(|| {
+                by_rule.push((target.rule, RuleTotal::default()));
+                by_rule.len() - 1
+            });
+        let rule_total = &mut by_rule[position].1;
+        rule_total.targets += 1;
+        rule_total.bytes = rule_total.bytes.saturating_add(target.logical_bytes);
+        if verdict.tier == 1 {
+            rule_total.tier1_targets += 1;
+            rule_total.tier1_bytes = rule_total.tier1_bytes.saturating_add(target.logical_bytes);
         }
+
+        // `top` limits each tier separately; zero means no limit.
+        if top != 0 && tier_total.targets > top {
+            let left_out = &mut omitted[tier_index];
+            left_out.targets += 1;
+            left_out.bytes = left_out.bytes.saturating_add(target.logical_bytes);
+            continue;
+        }
+        if listed > 0 {
+            rows.raw(",\n");
+        }
+        rows.target(path, target, verdict);
+        listed += 1;
     }
 
     let failures = tally.access_denied
@@ -99,7 +138,7 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, outcome: Outcome) ->
         + unrepresentable;
     let complete = all_exact && failures == 0 && !entry_limit_reached;
 
-    let mut json = Json::with_capacity(rows.text.len() + 2048);
+    let mut json = Json::with_capacity(rows.text.len() + 4096);
     json.raw("{\"schema\":1,\"command\":\"dev scan\",\"status\":");
     json.string(if complete { "complete" } else { "partial" });
     json.raw(",\n\"root\":");
@@ -112,8 +151,10 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, outcome: Outcome) ->
     json.number(clock.inactive_days);
     json.raw(",\"as_of_unix\":");
     json.number(clock.as_of_unix);
+    json.raw(",\"top\":");
+    json.number(top);
     json.raw(",\n\"totals\":{\"targets\":");
-    json.number(reported);
+    json.number(tiers[0].targets + tiers[1].targets);
     json.raw(",\"logical_bytes\":");
     json.number(total_bytes);
     json.raw(",\"files\":");
@@ -127,17 +168,30 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, outcome: Outcome) ->
     json.raw(",\"tier2_bytes\":");
     json.number(tiers[1].bytes);
     json.raw("},\n\"targets\":[");
-    if reported > 0 {
+    if listed > 0 {
         json.raw("\n");
         json.raw(&rows.text);
         json.raw("\n");
     }
-    json.raw("],\n\"rules\":{");
+    json.raw("],\n\"omitted\":{\"tier1_targets\":");
+    json.number(omitted[0].targets);
+    json.raw(",\"tier1_bytes\":");
+    json.number(omitted[0].bytes);
+    json.raw(",\"tier2_targets\":");
+    json.number(omitted[1].targets);
+    json.raw(",\"tier2_bytes\":");
+    json.number(omitted[1].bytes);
+    json.raw("},\n\"by_rule\":{");
+    // Every rule that matched, in the fixed order of the rule table, with
+    // its description once. This also covers the targets that `top` left out.
     let mut first_rule = true;
-    for rule in rules::all().filter(|rule| used.iter().any(|seen| std::ptr::eq(*seen, *rule))) {
+    for rule in rules::all() {
+        let Some((_, total)) = by_rule.iter().find(|(seen, _)| std::ptr::eq(*seen, rule)) else {
+            continue;
+        };
         json.raw(if first_rule { "\n" } else { ",\n" });
         first_rule = false;
-        json.rule(rule);
+        json.rule(rule, total);
     }
     if !first_rule {
         json.raw("\n");
@@ -170,7 +224,26 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, outcome: Outcome) ->
     json.number(unrepresentable);
     json.raw(",\"unvisited_directories\":");
     json.number(tally.unvisited_directories);
-    json.raw("},\n\"entry_limit_reached\":");
+    json.raw("},\n\"error_samples\":[");
+    let mut first_sample = true;
+    for sample in &tally.failed {
+        // A sample whose path cannot be written exactly is left out; the
+        // counts above still include it.
+        let Some(path) = sample.path.to_str() else {
+            continue;
+        };
+        json.raw(if first_sample { "\n" } else { ",\n" });
+        first_sample = false;
+        json.raw("{\"path\":");
+        json.string(path);
+        json.raw(",\"error\":");
+        json.string(sample.failure.as_str());
+        json.raw("}");
+    }
+    if !first_sample {
+        json.raw("\n");
+    }
+    json.raw("],\n\"entry_limit_reached\":");
     json.boolean(entry_limit_reached);
     json.raw(",\n\"caution\":");
     json.string(SCAN_CAUTION);
@@ -294,9 +367,17 @@ impl Json {
         self.raw("}");
     }
 
-    fn rule(&mut self, rule: &Rule) {
+    fn rule(&mut self, rule: &Rule, total: &RuleTotal) {
         self.string(rule.id);
-        self.raw(":{\"category\":");
+        self.raw(":{\"targets\":");
+        self.number(total.targets);
+        self.raw(",\"bytes\":");
+        self.number(total.bytes);
+        self.raw(",\"tier1_targets\":");
+        self.number(total.tier1_targets);
+        self.raw(",\"tier1_bytes\":");
+        self.number(total.tier1_bytes);
+        self.raw(",\"category\":");
         self.string(rule.category.as_str());
         self.raw(",\"description\":");
         self.string(rule.description);

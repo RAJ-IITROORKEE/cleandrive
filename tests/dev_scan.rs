@@ -104,7 +104,7 @@ fn targets_are_largest_first_with_a_legend_for_the_rules_used() {
     assert_eq!(first.get("files").as_u64(), 2);
     assert!(first.get("complete").as_bool());
 
-    let rules = report.get("rules");
+    let rules = report.get("by_rule");
     assert_eq!(
         rules.keys(),
         [
@@ -117,6 +117,9 @@ fn targets_are_largest_first_with_a_legend_for_the_rules_used() {
         ]
     );
     let node_modules = rules.get("node_modules");
+    assert_eq!(node_modules.get("targets").as_u64(), 1);
+    assert_eq!(node_modules.get("bytes").as_u64(), 4096);
+    assert_eq!(node_modules.get("tier1_targets").as_u64(), 0);
     assert_eq!(node_modules.get("category").as_str(), "dependencies");
     assert_eq!(
         node_modules.get("regenerate").as_str(),
@@ -226,6 +229,14 @@ fn an_unreadable_folder_gives_a_partial_report_not_a_silent_zero() {
 
     assert_eq!(report.get("status").as_str(), "partial");
     assert_eq!(report.get("errors").get("access_denied").as_u64(), 1);
+    // The report names the folder that could not be read.
+    let samples = report.get("error_samples").as_list();
+    assert_eq!(samples.len(), 1);
+    assert_eq!(
+        samples[0].get("path").as_str(),
+        fixture.path("app/node_modules/private").to_str().unwrap()
+    );
+    assert_eq!(samples[0].get("error").as_str(), "access_denied");
     let targets = report.get("targets").as_list();
     let node_modules = &targets[0];
     assert_eq!(node_modules.get("rule").as_str(), "node_modules");
@@ -234,6 +245,58 @@ fn an_unreadable_folder_gives_a_partial_report_not_a_silent_zero() {
     let dist = &targets[1];
     assert_eq!(dist.get("size").as_u64(), 5);
     assert!(dist.get("complete").as_bool());
+}
+
+#[test]
+fn only_the_largest_targets_of_each_tier_are_listed_and_the_rest_are_summed() {
+    let fixture = Fixture::new("top");
+    for index in 0..7_usize {
+        // Sizes 10, 20, ... 70 bytes.
+        fixture.file(&format!("app-{index}/dist/bundle.js"), (index + 1) * 10);
+    }
+
+    let limited = dev_scan(fixture.root(), &["--top", "3"]);
+
+    assert_eq!(limited.get("top").as_u64(), 3);
+    let listed: Vec<u64> = limited
+        .get("targets")
+        .as_list()
+        .iter()
+        .map(|target| target.get("size").as_u64())
+        .collect();
+    assert_eq!(listed, [70, 60, 50]);
+    // Totals and the per-rule summary still cover everything.
+    assert_eq!(limited.get("totals").get("targets").as_u64(), 7);
+    assert_eq!(limited.get("totals").get("logical_bytes").as_u64(), 280);
+    let omitted = limited.get("omitted");
+    assert_eq!(omitted.get("tier2_targets").as_u64(), 4);
+    assert_eq!(omitted.get("tier2_bytes").as_u64(), 100);
+    assert_eq!(omitted.get("tier1_targets").as_u64(), 0);
+    let dist = limited.get("by_rule").get("dist");
+    assert_eq!(dist.get("targets").as_u64(), 7);
+    assert_eq!(dist.get("bytes").as_u64(), 280);
+
+    let everything = dev_scan(fixture.root(), &["--top", "0"]);
+    assert_eq!(everything.get("targets").as_list().len(), 7);
+    assert_eq!(everything.get("omitted").get("tier2_targets").as_u64(), 0);
+
+    // The default lists up to 50 per tier.
+    assert_eq!(dev_scan(fixture.root(), &[]).get("top").as_u64(), 50);
+}
+
+#[test]
+fn the_default_depth_reaches_deeply_nested_projects() {
+    let fixture = Fixture::new("deep");
+    fixture.file("a/b/c/d/e/f/g/h/i/j/k/l/dist/bundle.js", 9);
+
+    let report = dev_scan(fixture.root(), &[]);
+
+    assert_eq!(report.get("max_depth").as_u64(), 64);
+    assert_eq!(
+        target_sizes(&report, fixture.root()),
+        sizes(&[("a/b/c/d/e/f/g/h/i/j/k/l/dist", 9)])
+    );
+    assert_eq!(report.get("pruned").get("beyond_depth").as_u64(), 0);
 }
 
 #[test]
@@ -336,7 +399,7 @@ fn a_relative_folder_is_resolved_against_the_working_directory() {
 fn invalid_arguments_exit_2_with_empty_stdout() {
     let fixture = Fixture::new("usage");
     let root = fixture.root().to_str().unwrap();
-    let invalid: [&[&str]; 12] = [
+    let invalid: [&[&str]; 14] = [
         &["dev", "scan"],
         &["dev", "scan", "--json"],
         &["dev", "scan", root],
@@ -349,6 +412,8 @@ fn invalid_arguments_exit_2_with_empty_stdout() {
         &["dev", "scan", root, "--json", "--workers", "0"],
         &["dev", "scan", root, "--json", "--max-entries", "0"],
         &["dev", "scan", root, "--json", "--yes"],
+        &["dev", "scan", root, "--json", "--top"],
+        &["dev", "scan", root, "--json", "--top", "many"],
     ];
 
     for arguments in invalid {

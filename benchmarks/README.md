@@ -34,6 +34,6 @@ Results are stored under `dev/benchmark/runs/<utc-timestamp>-<implementation>-<s
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\benchmarks\scale.ps1 -RustExe 'E:\path\to\cleandrive.exe' -Workers '1,2,4,8,16'
 ```
 
-Runs only the Rust executable, with `dev scan <fixture> --json --depth 4 --workers N`, on one larger generated tree under `dev/benchmark/scale-v1/`: 53,400 files of 96 to 495 bytes in about 7,800 folders, 180 expected targets. The tree is generated once (about 80 MiB of volume space including NTFS metadata; delete the folder to reclaim it), checked against its plan on every run and never overwritten. Every sample must report `complete` and exactly the planned targets and sizes.
+Runs only the Rust executable, with `dev scan <fixture> --json --depth 4 --top 0 --workers N`, on one larger generated tree under `dev/benchmark/scale-v1/`: 53,400 files of 96 to 495 bytes in about 7,800 folders, 180 expected targets. The tree is generated once (about 80 MiB of volume space including NTFS metadata; delete the folder to reclaim it), checked against its plan on every run and never overwritten. Every sample must report `complete` and exactly the planned targets and sizes.
 
 Wall time includes process start, which costs about as much as `cleandrive --version`; subtract that to estimate the scan alone. Run a new build a few dozen times before measuring: on the development host the first launches of a freshly built executable took 120 to 380 ms each.

@@ -34,14 +34,17 @@ dev scan
   Finds development leftovers (dependency folders, build output, caches) below
   <folder> by folder name and reports each one's logical size and tier.
   <folder> may be a drive root such as D:\\. Windows, Program Files,
-  ProgramData and AppData are never searched.
+  ProgramData, AppData and dot-folders in a user profile are never searched.
 
-  Tier 1: regenerable by evidence, idle, and fully read.
+  Tier 1: regenerable by evidence, in a version-controlled project, idle,
+          and fully read.
   Tier 2: needs a person's review; the report says why.
   A tier is a review priority, not proof that removing a target is safe.
 
   --json              Required. The report is one JSON document on stdout.
-  --depth N           Folder levels searched below <folder>, 0 to 64 (default 8).
+  --depth N           Folder levels searched below <folder>, 0 to 64 (default 64).
+  --top N             List only the N largest targets of each tier; the rest are
+                      summed in \"omitted\" and \"by_rule\". 0 lists all (default 50).
   --inactive-days N   Days without a write before a project counts as idle,
                       1 to 36500 (default 30).
   --as-of SECONDS     Measure ages from this moment, in seconds since
@@ -67,12 +70,14 @@ const EXIT_OUTPUT_FAILED: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_FOLDER_REFUSED: u8 = 3;
 
-const DEFAULT_DEPTH: u32 = 8;
+const DEFAULT_DEPTH: u32 = 64;
 const MAX_DEPTH: u64 = 64;
 const DEFAULT_MAX_ENTRIES: u64 = 5_000_000;
 const DEFAULT_WORKER_CAP: usize = 8;
 const MAX_WORKERS: u64 = 64;
 const DEFAULT_INACTIVE_DAYS: u64 = 30;
+const DEFAULT_TOP: u64 = 50;
+const MAX_TOP: u64 = 1_000_000;
 const MAX_INACTIVE_DAYS: u64 = 36_500;
 /// 3000-01-01 UTC. Keeps every later calculation far from overflow.
 const MAX_AS_OF_UNIX: u64 = 32_503_680_000;
@@ -88,6 +93,7 @@ struct DevScan {
     folder: OsString,
     limits: Limits,
     inactive_days: u64,
+    top: u64,
     /// `None` means the current time.
     as_of_unix: Option<u64>,
 }
@@ -128,6 +134,7 @@ fn parse_dev_scan(arguments: &[OsString]) -> Result<DevScan, &'static str> {
     let mut workers: Option<u64> = None;
     let mut inactive_days: Option<u64> = None;
     let mut as_of_unix: Option<u64> = None;
+    let mut top: Option<u64> = None;
     let mut options_ended = false;
 
     let mut remaining = arguments.iter();
@@ -174,6 +181,11 @@ fn parse_dev_scan(arguments: &[OsString]) -> Result<DevScan, &'static str> {
                 whole_number(&mut remaining, 0, MAX_AS_OF_UNIX),
                 "--as-of needs whole seconds since 1970-01-01, up to the year 3000, once",
             )?,
+            Some("--top") => set_once(
+                &mut top,
+                whole_number(&mut remaining, 0, MAX_TOP),
+                "--top needs a whole number from 0 to 1000000, once",
+            )?,
             Some(_) => return Err("unknown option for dev scan"),
         }
     }
@@ -195,6 +207,7 @@ fn parse_dev_scan(arguments: &[OsString]) -> Result<DevScan, &'static str> {
                 .unwrap_or_else(default_workers),
         },
         inactive_days: inactive_days.unwrap_or(DEFAULT_INACTIVE_DAYS),
+        top: top.unwrap_or(DEFAULT_TOP),
         as_of_unix,
     })
 }
@@ -256,8 +269,9 @@ fn dev_scan(request: &DevScan) -> ExitCode {
         as_of_unix: request.as_of_unix.unwrap_or_else(now_unix),
         inactive_days: request.inactive_days,
     };
-    let outcome = walk::scan(&root, &request.limits);
-    let document = report::dev_scan(root_text, &request.limits, &clock, outcome);
+    let inside_repository = scope::is_inside_repository(&root);
+    let outcome = walk::scan(&root, inside_repository, &request.limits);
+    let document = report::dev_scan(root_text, &request.limits, &clock, request.top, outcome);
     write_stdout(document.as_bytes())
 }
 
