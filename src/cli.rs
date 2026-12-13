@@ -4,16 +4,18 @@
 //! Arguments are untrusted data. A refused argument is never echoed back.
 
 use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::num::NonZero;
-use std::path::PathBuf;
+use std::path::{self, Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
-use crate::{duplicates, report, scope, survey, volume, walk};
+use crate::{caches, diff, duplicates, mcp, report, scope, survey, volume, walk};
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
 
@@ -24,7 +26,11 @@ Usage:
   cleandrive volumes --json
   cleandrive usage <folder> --json [options]
   cleandrive dev scan <folder> --json [options]
+  cleandrive projects <folder> --json [options]
+  cleandrive caches --json [options]
   cleandrive duplicates <folder> --json [options]
+  cleandrive diff <older report> <newer report> --json [--top N]
+  cleandrive mcp
   cleandrive --version
   cleandrive --help
 
@@ -65,6 +71,19 @@ dev scan
   --inactive-days N   Days without a write before a project counts as idle,
                       1 to 36500 (default 30).
 
+projects
+  One row per project below <folder>: its size, how much of it is leftovers
+  as dev scan finds them, how long it has been idle, and its version control.
+  Takes --depth, --top (default 50) and --inactive-days like dev scan.
+
+caches
+  Measures the default cache locations of package managers, browsers and
+  editors for the current user, and every dot-folder in the user profile.
+  Says how each cache is cleared with the tool that owns it. Takes no folder.
+
+  --top N             List only the N largest rows of each list. 0 lists all
+                      (default 30).
+
 duplicates
   Finds files with exactly the same bytes: the same size and the same
   SHA-256. This is the only command that reads file contents. Files in
@@ -78,22 +97,38 @@ duplicates
   --max-read-mb N     Stop comparing before more than N MB would be read in
                       full, 1 to 16777216 (default 20480, which is 20 GB).
 
-Options for usage, dev scan and duplicates
+diff
+  Compares two reports that were saved with --save by the same command about
+  the same folder or drive, and lists what grew and what shrank.
+
+  --top N             List only the N largest changes. 0 lists all (default 30).
+
+mcp
+  Serves the commands above as tools of a Model Context Protocol server on
+  stdin and stdout, for agents that call tools instead of a shell.
+
+Options for usage, dev scan, projects, caches and duplicates
   --json              Required. It is the only output format.
+  --save FILE         Also write the report to FILE, for a later diff. FILE must
+                      not exist; a saved report is never overwritten.
   --as-of SECONDS     Measure ages from this moment, in seconds since
                       1970-01-01 UTC, instead of now. For repeatable reports.
   --max-entries N     Stop soon after N directory entries (default 5000000).
+  --max-seconds N     Stop soon after N seconds and report what was seen so far,
+                      0 to 86400 (default: no limit). Set it below the time
+                      limit of whatever started the command.
   --workers N         Threads, 1 to 64 (default: one per processor, up to 8).
   --                  Treat the next argument as <folder> even if it starts with '-'.
 
 Exit status
   0  A report was written. Its \"status\" is \"complete\" or \"partial\".
-  1  The report could not be written.
+  1  The report could not be written or saved.
   2  The arguments are not valid.
   3  The folder was refused: missing, not a folder, a link, protected, or not
-     on a local drive.
+     on a local drive. For diff: a report could not be read or compared.
 
-This preview never deletes or changes files.";
+The only file this preview ever writes is the one named with --save.
+It never deletes or changes files.";
 
 const EXIT_OK: u8 = 0;
 const EXIT_OUTPUT_FAILED: u8 = 1;
@@ -138,6 +173,12 @@ const MAX_ENTRIES: Flag = Flag {
     min: 1,
     max: u64::MAX,
     problem: "--max-entries needs a whole number of at least 1, once",
+};
+const MAX_SECONDS: Flag = Flag {
+    name: "--max-seconds",
+    min: 0,
+    max: 86_400,
+    problem: "--max-seconds needs a whole number from 0 to 86400, once",
 };
 const WORKERS: Flag = Flag {
     name: "--workers",
@@ -197,8 +238,12 @@ const MAX_READ_MB: Flag = Flag {
 /// A command that takes one folder, `--json` and whole-number options.
 struct Command {
     flags: &'static [&'static Flag],
-    two_folders: &'static str,
-    no_folder: &'static str,
+    /// How many folders or files the command takes.
+    places: usize,
+    /// Whether the report can also be written to a file with `--save`.
+    saves: bool,
+    too_many_places: &'static str,
+    too_few_places: &'static str,
     no_json: &'static str,
     unknown_option: &'static str,
 }
@@ -210,10 +255,13 @@ const DEV_SCAN: Command = Command {
         &INACTIVE_DAYS,
         &AS_OF,
         &MAX_ENTRIES,
+        &MAX_SECONDS,
         &WORKERS,
     ],
-    two_folders: "dev scan takes exactly one folder",
-    no_folder: "dev scan needs a folder",
+    places: 1,
+    saves: true,
+    too_many_places: "dev scan takes exactly one folder",
+    too_few_places: "dev scan needs a folder",
     no_json: "dev scan needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for dev scan",
 };
@@ -224,10 +272,13 @@ const USAGE_SCAN: Command = Command {
         &FOLDER_DEPTH,
         &AS_OF,
         &MAX_ENTRIES,
+        &MAX_SECONDS,
         &WORKERS,
     ],
-    two_folders: "usage takes exactly one folder",
-    no_folder: "usage needs a folder",
+    places: 1,
+    saves: true,
+    too_many_places: "usage takes exactly one folder",
+    too_few_places: "usage needs a folder",
     no_json: "usage needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for usage",
 };
@@ -238,30 +289,89 @@ const DUPLICATES: Command = Command {
         &MAX_READ_MB,
         &AS_OF,
         &MAX_ENTRIES,
+        &MAX_SECONDS,
         &WORKERS,
     ],
-    two_folders: "duplicates takes exactly one folder",
-    no_folder: "duplicates needs a folder",
+    places: 1,
+    saves: true,
+    too_many_places: "duplicates takes exactly one folder",
+    too_few_places: "duplicates needs a folder",
     no_json: "duplicates needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for duplicates",
 };
 
-/// The folder and the option values one command was given.
+const PROJECTS: Command = Command {
+    flags: &[
+        &DEPTH,
+        &TOP_TARGETS,
+        &INACTIVE_DAYS,
+        &AS_OF,
+        &MAX_ENTRIES,
+        &MAX_SECONDS,
+        &WORKERS,
+    ],
+    places: 1,
+    saves: true,
+    too_many_places: "projects takes exactly one folder",
+    too_few_places: "projects needs a folder",
+    no_json: "projects needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for projects",
+};
+const CACHES: Command = Command {
+    flags: &[&TOP_TARGETS, &AS_OF, &MAX_ENTRIES, &MAX_SECONDS, &WORKERS],
+    places: 0,
+    saves: true,
+    too_many_places: "caches takes no folder; it looks at the known locations of the current user",
+    too_few_places: "",
+    no_json: "caches needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for caches",
+};
+
+const DIFF: Command = Command {
+    flags: &[&TOP_TARGETS],
+    places: 2,
+    saves: false,
+    too_many_places: "diff takes exactly two saved reports",
+    too_few_places: "diff needs two saved reports: the older one, then the newer one",
+    no_json: "diff needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for diff",
+};
+
+/// The folders or files and the option values one command was given.
 struct Given {
-    folder: OsString,
+    /// As many as the command takes.
+    places: Vec<OsString>,
+    /// The file named with `--save`.
+    save: Option<OsString>,
     /// One slot per flag of the command, in the same order.
     values: Vec<Option<u64>>,
     flags: &'static [&'static Flag],
+    /// When the command was started; the time budget runs from here.
+    started: Instant,
 }
 
 impl Given {
-    /// The value of `flag`, or `default` when it was not given.
-    fn value(&self, flag: &Flag, default: u64) -> u64 {
+    /// The value of `flag`, when it was given.
+    fn given(&self, flag: &Flag) -> Option<u64> {
         self.flags
             .iter()
             .position(|known| known.name == flag.name)
             .and_then(|slot| self.values[slot])
-            .unwrap_or(default)
+    }
+
+    /// The value of `flag`, or `default` when it was not given.
+    fn value(&self, flag: &Flag, default: u64) -> u64 {
+        self.given(flag).unwrap_or(default)
+    }
+
+    fn max_seconds(&self) -> Option<u64> {
+        self.given(&MAX_SECONDS)
+    }
+
+    fn deadline(&self) -> Deadline {
+        self.max_seconds().map_or_else(Deadline::none, |seconds| {
+            Deadline::after(self.started, seconds)
+        })
     }
 
     fn as_of_unix(&self) -> u64 {
@@ -285,24 +395,72 @@ enum Request {
     DevScan(Given),
     Usage(Given),
     Duplicates(Given),
+    Projects(Given),
+    Caches(Given),
+    Diff(Given),
 }
 
-pub fn run(arguments: Vec<OsString>) -> ExitCode {
-    match parse(&arguments) {
-        Ok(Request::Version) => answer(VERSION_LINE),
-        Ok(Request::Help) => answer(USAGE),
-        Ok(Request::Volumes) => write_stdout(report::volumes(&volume::list()).as_bytes()),
-        Ok(Request::DevScan(given)) => dev_scan(&given),
-        Ok(Request::Usage(given)) => usage(&given),
-        Ok(Request::Duplicates(given)) => find_duplicates(&given),
-        Err(reason) => {
-            diagnose(&format!("error: {reason}\n\n{USAGE}"));
-            ExitCode::from(EXIT_USAGE)
+/// What one command produced.
+pub struct Answer {
+    pub status: u8,
+    /// The report or the answer line. Empty unless `status` is 0.
+    pub stdout: String,
+    /// The diagnostic. Empty when `status` is 0.
+    pub stderr: String,
+}
+
+impl Answer {
+    fn report(document: String) -> Self {
+        Answer {
+            status: EXIT_OK,
+            stdout: document,
+            stderr: String::new(),
+        }
+    }
+
+    fn failure(status: u8, message: String) -> Self {
+        Answer {
+            status,
+            stdout: String::new(),
+            stderr: message,
         }
     }
 }
 
-fn parse(arguments: &[OsString]) -> Result<Request, &'static str> {
+pub fn run(arguments: Vec<OsString>) -> ExitCode {
+    if let [only] = arguments.as_slice()
+        && only == "mcp"
+    {
+        return mcp::serve();
+    }
+    let answer = execute(&arguments);
+    if !answer.stderr.is_empty() {
+        diagnose(&answer.stderr);
+    }
+    if answer.status != EXIT_OK {
+        return ExitCode::from(answer.status);
+    }
+    write_stdout(answer.stdout.as_bytes())
+}
+
+/// Runs one command and returns what it would print, without printing it.
+pub fn execute(arguments: &[OsString]) -> Answer {
+    let started = Instant::now();
+    match parse(arguments, started) {
+        Ok(Request::Version) => Answer::report(format!("{VERSION_LINE}\n")),
+        Ok(Request::Help) => Answer::report(format!("{USAGE}\n")),
+        Ok(Request::Volumes) => Answer::report(report::volumes(&volume::list())),
+        Ok(Request::DevScan(given)) => dev_scan(&given),
+        Ok(Request::Usage(given)) => usage(&given),
+        Ok(Request::Duplicates(given)) => find_duplicates(&given),
+        Ok(Request::Projects(given)) => projects(&given),
+        Ok(Request::Caches(given)) => measure_caches(&given),
+        Ok(Request::Diff(given)) => compare_reports(&given),
+        Err(reason) => Answer::failure(EXIT_USAGE, format!("error: {reason}\n\n{USAGE}")),
+    }
+}
+
+fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static str> {
     let words: Vec<Option<&str>> = arguments.iter().map(|argument| argument.to_str()).collect();
     match words.as_slice() {
         [] => Err("no arguments given"),
@@ -313,18 +471,33 @@ fn parse(arguments: &[OsString]) -> Result<Request, &'static str> {
             Err("volumes needs --json and nothing else; it is the only output format")
         }
         [Some("dev"), Some("scan"), ..] => {
-            parse_command(&DEV_SCAN, &arguments[2..]).map(Request::DevScan)
+            parse_command(&DEV_SCAN, &arguments[2..], started).map(Request::DevScan)
         }
-        [Some("usage"), ..] => parse_command(&USAGE_SCAN, &arguments[1..]).map(Request::Usage),
+        [Some("usage"), ..] => {
+            parse_command(&USAGE_SCAN, &arguments[1..], started).map(Request::Usage)
+        }
         [Some("duplicates"), ..] => {
-            parse_command(&DUPLICATES, &arguments[1..]).map(Request::Duplicates)
+            parse_command(&DUPLICATES, &arguments[1..], started).map(Request::Duplicates)
         }
+        [Some("projects"), ..] => {
+            parse_command(&PROJECTS, &arguments[1..], started).map(Request::Projects)
+        }
+        [Some("caches"), ..] => {
+            parse_command(&CACHES, &arguments[1..], started).map(Request::Caches)
+        }
+        [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
+        [Some("mcp"), ..] => Err("mcp takes no arguments"),
         _ => Err("unsupported arguments"),
     }
 }
 
-fn parse_command(command: &Command, arguments: &[OsString]) -> Result<Given, &'static str> {
-    let mut folder: Option<&OsString> = None;
+fn parse_command(
+    command: &Command,
+    arguments: &[OsString],
+    started: Instant,
+) -> Result<Given, &'static str> {
+    let mut places: Vec<OsString> = Vec::new();
+    let mut save: Option<OsString> = None;
     let mut json = false;
     let mut values: Vec<Option<u64>> = vec![None; command.flags.len()];
     let mut options_ended = false;
@@ -337,9 +510,10 @@ fn parse_command(command: &Command, arguments: &[OsString]) -> Result<Given, &'s
         };
         match option {
             None => {
-                if folder.replace(argument).is_some() {
-                    return Err(command.two_folders);
+                if places.len() == command.places {
+                    return Err(command.too_many_places);
                 }
+                places.push(argument.clone());
             }
             Some("--") => options_ended = true,
             Some("--json") => {
@@ -347,6 +521,13 @@ fn parse_command(command: &Command, arguments: &[OsString]) -> Result<Given, &'s
                     return Err("--json was given twice");
                 }
                 json = true;
+            }
+            Some("--save") if command.saves => {
+                let file = remaining.next().filter(|file| !file.is_empty());
+                match (&save, file) {
+                    (None, Some(file)) => save = Some(file.clone()),
+                    _ => return Err("--save needs a file name, once"),
+                }
             }
             Some(name) => {
                 let slot = command
@@ -367,14 +548,18 @@ fn parse_command(command: &Command, arguments: &[OsString]) -> Result<Given, &'s
         }
     }
 
-    let folder = folder.ok_or(command.no_folder)?;
+    if places.len() < command.places {
+        return Err(command.too_few_places);
+    }
     if !json {
         return Err(command.no_json);
     }
     Ok(Given {
-        folder: folder.clone(),
+        places,
+        save,
         values,
         flags: command.flags,
+        started,
     })
 }
 
@@ -410,14 +595,17 @@ fn file_time_days_before(as_of_unix: u64, days: u64) -> u64 {
         .saturating_mul(FILE_TIME_UNITS_PER_SECOND)
 }
 
-/// Checks the folder and returns it with its text form, or the exit status
-/// after telling the caller why it was refused.
-fn accepted_root(given: &Given) -> Result<(PathBuf, String), ExitCode> {
+/// Checks the folder and returns it with its text form, or the answer that
+/// tells the caller why it was refused.
+fn accepted_root(given: &Given) -> Result<(PathBuf, String), Answer> {
     let refused = |reason: &str| {
-        diagnose(&format!("error: folder refused: {reason}"));
-        ExitCode::from(EXIT_FOLDER_REFUSED)
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: folder refused: {reason}"),
+        )
     };
-    let root = scope::resolve_root(&given.folder).map_err(|refusal| refused(refusal.reason()))?;
+    let root =
+        scope::resolve_root(&given.places[0]).map_err(|refusal| refused(refusal.reason()))?;
     // `resolve_root` only accepts a path that is valid Unicode.
     let text = root
         .to_str()
@@ -426,15 +614,17 @@ fn accepted_root(given: &Given) -> Result<(PathBuf, String), ExitCode> {
     Ok((root, text))
 }
 
-fn dev_scan(given: &Given) -> ExitCode {
+fn dev_scan(given: &Given) -> Answer {
     let (root, root_text) = match accepted_root(given) {
         Ok(accepted) => accepted,
-        Err(status) => return status,
+        Err(refusal) => return refusal,
     };
     let limits = Limits {
         max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
         max_entries: given.max_entries(),
         workers: given.workers(),
+        deadline: given.deadline(),
+        every_project: false,
     };
     let clock = Clock {
         as_of_unix: given.as_of_unix(),
@@ -444,14 +634,67 @@ fn dev_scan(given: &Given) -> ExitCode {
 
     let inside_repository = scope::is_inside_repository(&root);
     let outcome = walk::scan(&root, inside_repository, &limits);
-    let document = report::dev_scan(&root_text, &limits, &clock, top, outcome);
-    write_stdout(document.as_bytes())
+    finish(
+        given,
+        report::dev_scan(
+            &root_text,
+            &limits,
+            given.max_seconds(),
+            &clock,
+            top,
+            outcome,
+        ),
+    )
 }
 
-fn usage(given: &Given) -> ExitCode {
+fn projects(given: &Given) -> Answer {
     let (root, root_text) = match accepted_root(given) {
         Ok(accepted) => accepted,
-        Err(status) => return status,
+        Err(refusal) => return refusal,
+    };
+    let limits = Limits {
+        max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
+        max_entries: given.max_entries(),
+        workers: given.workers(),
+        deadline: given.deadline(),
+        every_project: true,
+    };
+    let clock = Clock {
+        as_of_unix: given.as_of_unix(),
+        inactive_days: given.value(&INACTIVE_DAYS, DEFAULT_INACTIVE_DAYS),
+    };
+    let settings = report::ProjectSettings {
+        top: given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS),
+        max_seconds: given.max_seconds(),
+    };
+
+    let inside_repository = scope::is_inside_repository(&root);
+    let outcome = walk::scan(&root, inside_repository, &limits);
+    finish(
+        given,
+        report::projects(&root_text, &limits, &settings, &clock, &outcome),
+    )
+}
+
+fn measure_caches(given: &Given) -> Answer {
+    let settings = report::CacheSettings {
+        top: given.value(&TOP_TARGETS, DEFAULT_TOP_ROWS),
+        as_of_unix: given.as_of_unix(),
+        max_entries: given.max_entries(),
+        max_seconds: given.max_seconds(),
+    };
+    let outcome = caches::measure(&caches::Options {
+        max_entries: settings.max_entries,
+        workers: given.workers(),
+        deadline: given.deadline(),
+    });
+    finish(given, report::caches(&settings, &outcome))
+}
+
+fn usage(given: &Given) -> Answer {
+    let (root, root_text) = match accepted_root(given) {
+        Ok(accepted) => accepted,
+        Err(refusal) => return refusal,
     };
     let settings = report::UsageSettings {
         stale_days: given.value(&STALE_DAYS, DEFAULT_STALE_DAYS),
@@ -460,10 +703,12 @@ fn usage(given: &Given) -> ExitCode {
         folder_depth: u32::try_from(given.value(&FOLDER_DEPTH, DEFAULT_FOLDER_DEPTH))
             .unwrap_or(u32::MAX),
         max_entries: given.max_entries(),
+        max_seconds: given.max_seconds(),
     };
     let options = survey::Options {
         max_entries: settings.max_entries,
         workers: given.workers(),
+        deadline: given.deadline(),
         folder_depth: settings.folder_depth,
         top: usize::try_from(settings.top).unwrap_or(usize::MAX),
         stale_before: file_time_days_before(settings.as_of_unix, settings.stale_days),
@@ -471,14 +716,13 @@ fn usage(given: &Given) -> ExitCode {
     };
 
     let survey = survey::run(&root, &options);
-    let document = report::usage(&root_text, &settings, &survey);
-    write_stdout(document.as_bytes())
+    finish(given, report::usage(&root_text, &settings, &survey))
 }
 
-fn find_duplicates(given: &Given) -> ExitCode {
+fn find_duplicates(given: &Given) -> Answer {
     let (root, root_text) = match accepted_root(given) {
         Ok(accepted) => accepted,
-        Err(status) => return status,
+        Err(refusal) => return refusal,
     };
     let settings = report::DuplicateSettings {
         min_size: given
@@ -490,12 +734,14 @@ fn find_duplicates(given: &Given) -> ExitCode {
             .saturating_mul(1024 * 1024),
         as_of_unix: given.as_of_unix(),
         max_entries: given.max_entries(),
+        max_seconds: given.max_seconds(),
     };
     let workers = given.workers();
     // Only the files worth comparing are kept; no lists and no folder totals.
     let options = survey::Options {
         max_entries: settings.max_entries,
         workers,
+        deadline: given.deadline(),
         folder_depth: 0,
         top: 0,
         stale_before: 0,
@@ -509,18 +755,63 @@ fn find_duplicates(given: &Given) -> ExitCode {
         &duplicates::Options {
             max_read_bytes: settings.max_read_bytes,
             workers,
+            deadline: given.deadline(),
         },
     );
-    let document = report::duplicates(&root_text, &settings, &survey, &found);
-    write_stdout(document.as_bytes())
+    finish(
+        given,
+        report::duplicates(&root_text, &settings, &survey, &found),
+    )
 }
 
-/// Writes one line of text to stdout. Nothing goes to stderr on success.
-fn answer(text: &str) -> ExitCode {
-    let mut line = String::with_capacity(text.len() + 1);
-    line.push_str(text);
-    line.push('\n');
-    write_stdout(line.as_bytes())
+fn compare_reports(given: &Given) -> Answer {
+    let top = given.value(&TOP_TARGETS, DEFAULT_TOP_ROWS);
+    match diff::compare(
+        Path::new(&given.places[0]),
+        Path::new(&given.places[1]),
+        top,
+    ) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: the reports cannot be compared: {reason}"),
+        ),
+    }
+}
+
+/// The answer for a finished report, after saving it when `--save` asked.
+fn finish(given: &Given, document: String) -> Answer {
+    if let Some(file) = &given.save
+        && let Err(reason) = save(file, &document)
+    {
+        return Answer::failure(
+            EXIT_OUTPUT_FAILED,
+            format!("error: the report could not be saved: {reason}"),
+        );
+    }
+    Answer::report(document)
+}
+
+/// Writes a report to a new file. An existing file is never replaced.
+fn save(file: &OsString, document: &str) -> Result<(), &'static str> {
+    let path = path::absolute(file).map_err(|_| "the file name cannot be used")?;
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|_| "its folder could not be created")?;
+    }
+    let mut created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => {
+                "a file with that name exists, and a saved report is never overwritten"
+            }
+            _ => "the file could not be created",
+        })?;
+    created
+        .write_all(document.as_bytes())
+        .and_then(|()| created.flush())
+        .map_err(|_| "the file could not be written completely")
 }
 
 fn write_stdout(bytes: &[u8]) -> ExitCode {

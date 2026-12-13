@@ -96,9 +96,53 @@ Files of 1 MB or more: 8,687 candidates, 73.6 GB.
 
 ### Open points from the second round
 
-- The first `usage` run on a system drive can take minutes, and nothing bounds it by time. A `--max-seconds` budget that ends the walk with a `partial` report would suit agents, whose tool calls have time limits.
-- Tool dot-folders in the user profile are among the largest things on this machine and are invisible to `dev scan`. Knowing the cache layout of the common tools is the way to say something useful about them.
+- The first `usage` run on a system drive can take minutes, and nothing bounds it by time. A `--max-seconds` budget that ends the walk with a `partial` report would suit agents, whose tool calls have time limits. (Added in 0.6.0; see the third round.)
+- Tool dot-folders in the user profile are among the largest things on this machine and are invisible to `dev scan`. Knowing the cache layout of the common tools is the way to say something useful about them. (`caches`, added in 0.6.0, measures them.)
 - `duplicates` was not run on the system drive or on a hard disk, and never against cloud placeholders.
+
+## Third round: caches, projects and the time budget
+
+Version 0.6.0 added a time budget, `caches`, `projects`, saved reports with `diff`, and the MCP server. They were run on the same machine the same day, read-only.
+
+### The time budget
+
+`usage` on the system drive with `--max-seconds 10` returned after 10.6 s with `"status":"partial"` and `"time_limit_reached":true`: 164,956 entries read, 25,306 folders left unread and counted. This closes the first open point of the second round.
+
+### `caches`, the author's own profile
+
+One run, 10.9 s, 6.2 MiB peak, 1,320,968 entries in 135,786 folders. The report is `partial` because one folder could not be read.
+
+| | Rows found | Total |
+| --- | ---: | ---: |
+| Known cache locations (27 of 36 exist here) | 27 | 24.9 GB |
+| Dot-folders in the user profile | 77 | 75.5 GB |
+
+The two totals overlap where a known cache lies inside a dot-folder and must not be added.
+
+- **The largest cache is the user's `Temp` folder: 17.2 GB in 90,844 files.** Everything a package manager keeps is small next to it here: the pnpm store 1.5 GB, uv 687 MB, pip 582 MB.
+- **Two dot-folders hold 59.7 GB between them.** In the 32.8 GB data folder of one coding agent, 20.0 GB is a folder of working copies of projects, 3.8 GB is generated visualizations and 2.7 GB is session records. That is exactly the kind of answer the largest parts of a row are for: most of it is not a cache, and some of it may be work that exists nowhere else.
+- 47 of the 77 dot-folders together hold 28.4 MB. A handful matter.
+- One known location was refused because it is, or lies below, a link.
+
+### `projects`, external SSD
+
+One run, 6.5 s, 8.1 MiB peak: 314 projects, 44.8 GB, of which 19.7 GB are leftovers in 576 folders and 1.0 GB of those are tier 1. A further 2,326 leftover folders, 5.8 GB, lie in no project.
+
+**Check against `dev scan`.** Run for the same moment, `dev scan` on the same drive found 2,902 leftover folders and 27,316,094,697 bytes, of which 120 folders and 1,051,183,702 bytes are tier 1. The leftovers of all projects plus those outside projects add up to exactly those numbers, and the tier 1 figures are identical.
+
+### Saved reports and `diff`
+
+Two `usage` reports of the external SSD were saved with `--save` (19.4 KB each) and compared with `diff`, which listed the two rows that differed and counted 41 unchanged ones.
+
+### The MCP server
+
+The official MCP Inspector, in command-line mode, connected to `cleandrive mcp`, completed the handshake, listed the eight tools and called `projects` on a generated tree. The server has not yet been used from inside a coding agent.
+
+### Open points from the third round
+
+- `caches` knows default locations only, and its list of 36 was put together from documentation and from what exists on one machine. Paths for tools that were not installed here are unverified.
+- What an agent's data folder holds is named by its largest parts, not understood. Whether a working copy in it holds uncommitted work is not checked.
+- The MCP server answers one request at a time and does not act on cancellation; a scan ends by its time budget.
 
 ## What this test does not show
 

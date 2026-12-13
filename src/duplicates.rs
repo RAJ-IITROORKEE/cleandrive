@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use crate::budget::Deadline;
 use crate::sha256::{Digest, Sha256};
 use crate::survey::FileRow;
 use crate::volume::{self, FileIdentity};
@@ -38,6 +39,8 @@ pub struct Options {
     /// Whole-file reading stops before this many bytes would be exceeded.
     pub max_read_bytes: u64,
     pub workers: usize,
+    /// No file is opened, and no further block is read, after this moment.
+    pub deadline: Deadline,
 }
 
 pub struct Member {
@@ -79,6 +82,8 @@ pub struct Outcome {
     pub unverified_sets: u64,
     pub unverified_bytes: u64,
     pub read_limit_reached: bool,
+    /// Files that were not compared because the time budget ran out.
+    pub out_of_time_files: u64,
     /// Counts and samples of files that could not be opened or read.
     pub tally: Tally,
 }
@@ -89,12 +94,14 @@ enum Probed {
         samples: Digest,
     },
     Changed,
+    OutOfTime,
     Failed(io::Error),
 }
 
 enum Hashed {
     Whole(Digest),
     Changed,
+    OutOfTime,
     Failed(io::Error),
 }
 
@@ -112,6 +119,7 @@ pub fn find(mut candidates: Vec<FileRow>, options: &Options) -> Outcome {
         unverified_sets: 0,
         unverified_bytes: 0,
         read_limit_reached: false,
+        out_of_time_files: 0,
         tally: Tally::default(),
     };
 
@@ -129,7 +137,9 @@ pub fn find(mut candidates: Vec<FileRow>, options: &Options) -> Outcome {
 
     // Step 1: identity and samples of every file that shares its size.
     let to_probe: Vec<&FileRow> = same_size.iter().flat_map(|run| run.iter()).collect();
-    let probed = in_parallel(&to_probe, options.workers, |row| probe(row));
+    let probed = in_parallel(&to_probe, options.workers, |row| {
+        probe(row, options.deadline)
+    });
 
     let mut sets: Vec<Vec<&FileRow>> = Vec::new();
     let mut results = to_probe.iter().zip(probed);
@@ -139,6 +149,7 @@ pub fn find(mut candidates: Vec<FileRow>, options: &Options) -> Outcome {
             match result {
                 Probed::Sampled { identity, samples } => alike.push((identity, samples, *row)),
                 Probed::Changed => outcome.changed_files += 1,
+                Probed::OutOfTime => outcome.out_of_time_files += 1,
                 Probed::Failed(error) => outcome.tally.record(&error, &row.path),
             }
         }
@@ -189,7 +200,9 @@ pub fn find(mut candidates: Vec<FileRow>, options: &Options) -> Outcome {
     outcome.read_limit_reached = outcome.unverified_sets > 0;
 
     let to_hash: Vec<&FileRow> = sets.iter().flat_map(|set| set.iter().copied()).collect();
-    let hashed = in_parallel(&to_hash, options.workers, |row| hash_whole(row));
+    let hashed = in_parallel(&to_hash, options.workers, |row| {
+        hash_whole(row, options.deadline)
+    });
 
     let mut results = to_hash.iter().zip(hashed);
     for set in &sets {
@@ -202,6 +215,7 @@ pub fn find(mut candidates: Vec<FileRow>, options: &Options) -> Outcome {
                     identical.push((digest, *row));
                 }
                 Hashed::Changed => outcome.changed_files += 1,
+                Hashed::OutOfTime => outcome.out_of_time_files += 1,
                 Hashed::Failed(error) => outcome.tally.record(&error, &row.path),
             }
         }
@@ -241,7 +255,10 @@ fn potential_waste(set: &[&FileRow]) -> u64 {
     set[0].size.saturating_mul(extra_copies)
 }
 
-fn probe(row: &FileRow) -> Probed {
+fn probe(row: &FileRow, deadline: Deadline) -> Probed {
+    if deadline.passed() {
+        return Probed::OutOfTime;
+    }
     let mut file = match File::open(&row.path) {
         Ok(file) => file,
         Err(error) => return Probed::Failed(error),
@@ -297,7 +314,10 @@ fn read_sample(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
-fn hash_whole(row: &FileRow) -> Hashed {
+fn hash_whole(row: &FileRow, deadline: Deadline) -> Hashed {
+    if deadline.passed() {
+        return Hashed::OutOfTime;
+    }
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
@@ -315,6 +335,10 @@ fn hash_whole(row: &FileRow) -> Hashed {
             Ok(read) => {
                 hasher.update(&buffer[..read]);
                 total += read as u64;
+                // A file that is already read to its end is still counted.
+                if total < row.size && deadline.passed() {
+                    return Hashed::OutOfTime;
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Hashed::Failed(error),

@@ -1,0 +1,405 @@
+//! `cleandrive mcp`: the commands as tools of a Model Context Protocol
+//! server. Requests go in on stdin, one JSON message per line; every reply
+//! is read back from stdout and checked.
+
+mod support;
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use support::{Fixture, Value, parse_json};
+
+/// A running server and the lines it writes.
+struct Session {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: Receiver<String>,
+}
+
+impl Session {
+    fn start() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cleandrive"))
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the server should start");
+        let input = child.stdin.take();
+        let output = BufReader::new(child.stdout.take().expect("a stdout pipe"));
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Session {
+            child,
+            input,
+            lines,
+        }
+    }
+
+    fn send(&mut self, message: &str) {
+        let input = self.input.as_mut().expect("stdin is still open");
+        writeln!(input, "{message}").expect("the server should accept a line");
+        input.flush().expect("the line should be flushed");
+    }
+
+    /// The next reply. Fails the test instead of waiting for ever.
+    fn receive(&mut self) -> Value {
+        let line = self
+            .lines
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the server should reply");
+        assert!(!line.contains('\r'), "a reply holds a carriage return");
+        parse_json(&line)
+    }
+
+    fn ask(&mut self, message: &str) -> Value {
+        self.send(message);
+        self.receive()
+    }
+
+    /// Calls a tool and returns its `result`.
+    fn call(&mut self, name: &str, arguments: &str) -> Value {
+        let reply = self.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+        ));
+        reply.get("result").clone()
+    }
+
+    /// Closes stdin and returns the exit status and what was left unread.
+    fn finish(mut self) -> (Option<i32>, Vec<String>) {
+        drop(self.input.take());
+        let status = self.child.wait().expect("the server should exit");
+        let rest: Vec<String> = self.lines.iter().collect();
+        (status.code(), rest)
+    }
+}
+
+/// The text of a tool result.
+fn text_of(result: &Value) -> &str {
+    let content = result.get("content").as_list();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0].get("type").as_str(), "text");
+    content[0].get("text").as_str()
+}
+
+/// A Windows path as it is written inside a JSON string.
+fn json_path(path: &std::path::Path) -> String {
+    path.to_str().expect("a Unicode path").replace('\\', "\\\\")
+}
+
+fn small_tree(name: &str) -> Fixture {
+    let fixture = Fixture::new(name);
+    fixture.file("scanned/top.txt", 2000);
+    fixture.file("scanned/a/x.bin", 3000);
+    fixture.file("scanned/a/b/y.bin", 1000);
+    fixture.file("scanned/c/z.log", 4000);
+    fixture
+}
+
+#[test]
+fn initialize_agrees_on_a_protocol_revision() {
+    let mut session = Session::start();
+
+    let known = session.ask(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+    );
+    let unknown = session.ask(
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+    );
+
+    assert_eq!(known.get("jsonrpc").as_str(), "2.0");
+    assert_eq!(known.get("id").as_u64(), 1);
+    let result = known.get("result");
+    // The client's revision when the server speaks it, otherwise the newest
+    // one the server speaks.
+    assert_eq!(result.get("protocolVersion").as_str(), "2025-06-18");
+    assert_eq!(
+        unknown.get("result").get("protocolVersion").as_str(),
+        "2025-11-25"
+    );
+    assert_eq!(result.get("serverInfo").get("name").as_str(), "cleandrive");
+    assert_eq!(
+        result.get("serverInfo").get("version").as_str(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(result.get("capabilities").keys(), ["tools"]);
+    assert!(result.get("instructions").as_str().contains("never"));
+
+    let (status, rest) = session.finish();
+    assert_eq!(status, Some(0));
+    assert!(rest.is_empty(), "unexpected output: {rest:?}");
+}
+
+#[test]
+fn notifications_get_no_reply_and_ping_gets_an_empty_result() {
+    let mut session = Session::start();
+
+    session.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    session
+        .send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}"#);
+    session.send("");
+    let reply = session.ask(r#"{"jsonrpc":"2.0","id":"ping-1","method":"ping"}"#);
+
+    // The first line that comes back answers the ping, with its id as sent.
+    assert_eq!(reply.get("id").as_str(), "ping-1");
+    assert_eq!(reply.get("result").keys(), Vec::<&str>::new());
+    let (status, rest) = session.finish();
+    assert_eq!(status, Some(0));
+    assert!(rest.is_empty(), "unexpected output: {rest:?}");
+}
+
+#[test]
+fn the_tools_are_listed_with_a_schema_each() {
+    let mut session = Session::start();
+
+    let reply = session.ask(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+
+    let tools = reply.get("result").get("tools").as_list();
+    let names: Vec<&str> = tools.iter().map(|tool| tool.get("name").as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "volumes",
+            "usage",
+            "dev_scan",
+            "projects",
+            "caches",
+            "duplicates",
+            "diff",
+            "save_report"
+        ]
+    );
+    for tool in tools {
+        let name = tool.get("name").as_str();
+        assert!(!tool.get("description").as_str().is_empty(), "{name}");
+        let schema = tool.get("inputSchema");
+        assert_eq!(schema.get("type").as_str(), "object", "{name}");
+        assert!(!schema.get("additionalProperties").as_bool(), "{name}");
+        for needed in schema.get("required").as_list() {
+            assert!(
+                schema.get("properties").find(needed.as_str()).is_some(),
+                "{name} requires an argument it does not describe"
+            );
+        }
+        // Only the tool that writes a report file is not read-only.
+        assert_eq!(
+            tool.get("annotations").get("readOnlyHint").as_bool(),
+            name != "save_report",
+            "{name}"
+        );
+        assert_ne!(
+            tool.get("annotations").find("destructiveHint"),
+            Some(&Value::Bool(true)),
+            "{name}"
+        );
+    }
+    let usage = &tools[1];
+    assert_eq!(
+        usage.get("inputSchema").get("properties").keys(),
+        ["folder", "top", "stale_days", "folder_depth", "max_seconds"]
+    );
+    assert_eq!(
+        usage.get("inputSchema").get("required").as_list(),
+        [Value::Text("folder".to_string())]
+    );
+    let top = usage.get("inputSchema").get("properties").get("top");
+    assert_eq!(top.get("type").as_str(), "integer");
+    assert_eq!(top.get("maximum").as_u64(), 1000);
+}
+
+#[test]
+fn a_tool_call_returns_the_same_report_as_the_command() {
+    let fixture = small_tree("mcp-usage");
+    let scanned = fixture.path("scanned");
+    let before = fixture.snapshot();
+    let mut session = Session::start();
+
+    let result = session.call(
+        "usage",
+        &format!(r#"{{"folder":"{}","top":2}}"#, json_path(&scanned)),
+    );
+
+    assert!(!result.get("isError").as_bool());
+    let report = parse_json(text_of(&result));
+    assert_eq!(report.get("command").as_str(), "usage");
+    assert_eq!(report.get("root").as_str(), scanned.to_str().unwrap());
+    assert_eq!(report.get("totals").get("bytes").as_u64(), 10_000);
+    assert_eq!(report.get("top").as_u64(), 2);
+    assert_eq!(report.get("folders").as_list().len(), 2);
+    // A scan that is given no time budget gets one.
+    assert_eq!(report.get("max_seconds").as_u64(), 50);
+
+    let own_budget = session.call(
+        "dev_scan",
+        &format!(r#"{{"folder":"{}","max_seconds":7}}"#, json_path(&scanned)),
+    );
+    let scan = parse_json(text_of(&own_budget));
+    assert_eq!(scan.get("command").as_str(), "dev scan");
+    assert_eq!(scan.get("max_seconds").as_u64(), 7);
+
+    let volumes = session.call("volumes", "{}");
+    assert_eq!(
+        parse_json(text_of(&volumes)).get("command").as_str(),
+        "volumes"
+    );
+
+    let (status, _) = session.finish();
+    assert_eq!(status, Some(0));
+    assert_eq!(fixture.snapshot(), before, "a tool changed the tree");
+}
+
+#[test]
+fn a_wrong_argument_is_a_tool_error_the_model_can_read() {
+    let fixture = small_tree("mcp-errors");
+    let scanned = json_path(&fixture.path("scanned"));
+    let missing = json_path(&fixture.path("not-here"));
+    let mut session = Session::start();
+
+    let cases = [
+        ("usage", "{}".to_string(), "folder is required"),
+        (
+            "usage",
+            format!(r#"{{"folder":"{scanned}","top":"many"}}"#),
+            "top must be a whole number",
+        ),
+        (
+            "usage",
+            format!(r#"{{"folder":"{scanned}","top":-1}}"#),
+            "top must be a whole number",
+        ),
+        (
+            "usage",
+            format!(r#"{{"folder":"{scanned}","top":5000}}"#),
+            "--top needs a whole number from 1 to 1000",
+        ),
+        (
+            "usage",
+            format!(r#"{{"folder":"{scanned}","delete":true}}"#),
+            "an argument it does not have",
+        ),
+        ("usage", r#"{"folder":7}"#.to_string(), "must be a path"),
+        (
+            "usage",
+            format!(r#"{{"folder":"{missing}"}}"#),
+            "folder refused: the folder does not exist",
+        ),
+        (
+            "save_report",
+            r#"{"report":"volumes","file":"C:/x.json"}"#.to_string(),
+            "one of the listed reports",
+        ),
+        (
+            "save_report",
+            r#"{"report":"usage","file":"C:/x.json"}"#.to_string(),
+            "folder is required for this report",
+        ),
+    ];
+    for (tool, arguments, expected) in cases {
+        let result = session.call(tool, &arguments);
+
+        assert!(result.get("isError").as_bool(), "{tool} {arguments}");
+        let text = text_of(&result);
+        assert!(text.starts_with("error: "), "{tool} {arguments}: {text}");
+        assert!(text.contains(expected), "{tool} {arguments}: {text}");
+        // One line, without the usage text meant for a terminal.
+        assert!(!text.contains('\n'), "{tool} {arguments}: {text}");
+    }
+    assert!(!std::path::Path::new("C:/x.json").exists());
+}
+
+#[test]
+fn protocol_errors_use_the_json_rpc_codes() {
+    let mut session = Session::start();
+
+    let unknown_tool = session.ask(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete","arguments":{}}}"#,
+    );
+    let unknown_method = session.ask(r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#);
+    let not_json = session.ask("{not json");
+    let batch = session.ask(r#"[{"jsonrpc":"2.0","id":3,"method":"ping"}]"#);
+    let no_method = session.ask(r#"{"jsonrpc":"2.0","id":4}"#);
+    let still_alive = session.ask(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#);
+
+    let code = |reply: &Value| match reply.get("error").get("code") {
+        Value::Negative(distance) => *distance,
+        other => panic!("expected a negative code, found {other:?}"),
+    };
+    // Invalid params, method not found, parse error, invalid request.
+    assert_eq!(code(&unknown_tool), 32_602);
+    assert_eq!(code(&unknown_method), 32_601);
+    assert_eq!(code(&not_json), 32_700);
+    assert_eq!(code(&batch), 32_600);
+    assert_eq!(code(&no_method), 32_600);
+    assert!(!unknown_tool.get("error").get("message").as_str().is_empty());
+    assert!(unknown_tool.find("result").is_none());
+    assert!(unknown_method.find("result").is_none());
+    assert_eq!(unknown_tool.get("id").as_u64(), 1);
+    assert_eq!(unknown_method.get("id").as_u64(), 2);
+    assert_eq!(not_json.get("id"), &Value::Null);
+    assert_eq!(batch.get("id"), &Value::Null);
+    assert_eq!(no_method.get("id").as_u64(), 4);
+    assert_eq!(still_alive.get("id").as_u64(), 5);
+    assert!(still_alive.find("error").is_none());
+}
+
+#[test]
+fn a_report_can_be_saved_and_two_of_them_compared() {
+    let fixture = small_tree("mcp-save");
+    let scanned = json_path(&fixture.path("scanned"));
+    let first = json_path(&fixture.path("saved/first.json"));
+    let second = json_path(&fixture.path("saved/second.json"));
+    let mut session = Session::start();
+
+    let saved = session.call(
+        "save_report",
+        &format!(r#"{{"report":"usage","folder":"{scanned}","file":"{first}"}}"#),
+    );
+    assert!(!saved.get("isError").as_bool(), "{}", text_of(&saved));
+    assert_eq!(
+        std::fs::read_to_string(fixture.path("saved/first.json")).unwrap(),
+        text_of(&saved)
+    );
+
+    // An existing file is never replaced.
+    let again = session.call(
+        "save_report",
+        &format!(r#"{{"report":"usage","folder":"{scanned}","file":"{first}"}}"#),
+    );
+    assert!(again.get("isError").as_bool());
+    assert!(text_of(&again).contains("never overwritten"));
+
+    fixture.file("scanned/a/more.bin", 600);
+    let later = session.call(
+        "save_report",
+        &format!(r#"{{"report":"usage","folder":"{scanned}","file":"{second}"}}"#),
+    );
+    assert!(!later.get("isError").as_bool(), "{}", text_of(&later));
+
+    let compared = session.call(
+        "diff",
+        &format!(r#"{{"older":"{first}","newer":"{second}"}}"#),
+    );
+    assert!(!compared.get("isError").as_bool(), "{}", text_of(&compared));
+    let report = parse_json(text_of(&compared));
+    assert_eq!(report.get("command").as_str(), "diff");
+    let bytes = &report.get("totals").as_list()[0];
+    assert_eq!(bytes.get("change").as_u64(), 600);
+    assert_eq!(bytes.get("direction").as_str(), "grew");
+}
+
+#[test]
+fn mcp_takes_no_arguments() {
+    let run = support::cleandrive(["mcp", "--json"]);
+
+    assert_eq!(run.status, Some(2));
+    assert_eq!(run.stdout, "");
+}

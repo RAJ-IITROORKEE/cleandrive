@@ -14,9 +14,11 @@ cleandrive dev scan <folder> --json [options]
 | `--depth N` | Folder levels searched below `<folder>`, 0 to 64. With 0 only the folders directly inside `<folder>` are looked at. | 64 |
 | `--top N` | List only the N largest targets of each tier. The rest are summed in `omitted` and `by_rule`. 0 lists all. | 50 |
 | `--inactive-days N` | Days without a file write before a project counts as idle, 1 to 36500. | 30 |
+| `--save FILE` | Also write the report to `FILE`, for a later [`diff`](diff.md). `FILE` must not exist. | |
 | `--as-of SECONDS` | Measure ages from this moment, in seconds since 1970-01-01 UTC, instead of now. Makes a report repeatable. | now |
-| `--max-entries N` | The scan stops soon after N directory entries and reports `partial`. | 5,000,000 |
-| `--workers N` | Scanning threads, 1 to 64. | One per processor, up to 8 |
+| `--max-entries N` | The walk stops soon after N directory entries and reports `partial`. | 5,000,000 |
+| `--max-seconds N` | The command stops soon after N seconds and reports what it saw, 0 to 86400. See [below](#the-time-budget). | no limit |
+| `--workers N` | Threads, 1 to 64. | One per processor, up to 8 |
 | `--` | The next argument is the folder even if it starts with `-`. | |
 
 ## Exit status
@@ -115,8 +117,8 @@ One top-level member per line, one target per line.
 | Member | Meaning |
 | --- | --- |
 | `schema` | 1 |
-| `status` | `complete`: every folder within the depth limit was read and every target fully measured. `partial`: something in `errors` is not zero, a target is incomplete, or the entry limit was reached. Totals then describe only what was seen. |
-| `root`, `max_depth`, `max_entries` | The absolute folder and the limits used. |
+| `status` | `complete`: every folder within the depth limit was read and every target fully measured. `partial`: something in `errors` is not zero, a target is incomplete, or the entry limit or the time budget was reached. Totals then describe only what was seen. |
+| `root`, `max_depth`, `max_entries`, `max_seconds` | The absolute folder and the limits used. `max_seconds` is `null` when no time budget was set. |
 | `inactive_days`, `as_of_unix` | The idle period and the moment ages were measured from. |
 | `top` | The per-tier listing limit that was used. 0 means no limit. |
 | `totals` | `targets`, `logical_bytes`, `files`, and the same split by tier: `tier1_targets`, `tier1_bytes`, `tier2_targets`, `tier2_bytes`. Each byte count has a text twin: `logical_text`, `tier1_text`, `tier2_text`. |
@@ -126,14 +128,21 @@ One top-level member per line, one target per line.
 | `tiers` | One sentence for each tier. |
 | `visited` | `directories` listed and `entries` seen. |
 | `pruned` | Deliberately not entered: `links`, `not_local`, `version_control`, `protected`, `beyond_depth`. These do not make a report partial. |
-| `errors` | `access_denied`, `disappeared`, `other`, `unrepresentable_paths` (a target path that is not valid Unicode is left out and counted here), `unvisited_directories` (left unread after the entry limit). |
+| `errors` | `access_denied`, `disappeared`, `other`, `unrepresentable_paths` (a target path that is not valid Unicode is left out and counted here), `unvisited_directories` (left unread after the entry limit or the time budget). |
 | `error_samples[]` | Up to ten folders that failed, each with `path` and `error` (`access_denied`, `disappeared`, `other`). The ten that sort first by path, so the choice is repeatable. The counts in `errors` are always complete. |
 | `entry_limit_reached` | True when `--max-entries` stopped the scan. |
+| `time_limit_reached` | True when `--max-seconds` stopped the scan. |
 | `caution` | A reminder of what a tier and a size do and do not mean. |
 
 `size` is a logical size: a hard-linked file counts once per name, and compressed or sparse files count at full length. It is not the space that removing the target would free.
 
 Every member ending in `_text` is the byte count beside it written for people, with one decimal and the 1024-based units that Windows Explorer shows: `512 B`, `9.5 KB`, `364.5 MB`, `9.6 GB`. A reader that builds a table should copy the text and leave the arithmetic to the tool.
+
+## The time budget
+
+A scan that is still running when the caller gives up is lost entirely. `--max-seconds N` makes the command stop by itself: it finishes the folder it is listing, reads nothing further, and writes a normal report with `"status":"partial"` and `"time_limit_reached":true`. Whatever was not read is counted in `errors.unvisited_directories`. Set N a little below the time limit of whatever started the command; an agent's tool call often has one of 60 or 120 seconds.
+
+A target that was found but not measured in time is listed with `complete: false` and is tier 2 with `incomplete-evidence`.
 
 ## Differences from the legacy Node `dev scan`
 

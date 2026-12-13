@@ -314,6 +314,43 @@ fn the_default_depth_reaches_deeply_nested_projects() {
 }
 
 #[test]
+fn a_spent_time_budget_gives_a_partial_report() {
+    let fixture = Fixture::new("time-budget");
+    fixture.file("package.json", 30);
+    fixture.file("node_modules/pkg/index.js", 500);
+    fixture.file("apps/site/dist/main.js", 700);
+
+    // A budget of zero seconds is spent once the first folder is listed:
+    // the target in the root is found but never measured, and `apps` is
+    // never searched.
+    let stopped = dev_scan(fixture.root(), &["--max-seconds", "0"]);
+    let generous = dev_scan(fixture.root(), &["--max-seconds", "600"]);
+
+    assert_eq!(stopped.get("status").as_str(), "partial");
+    assert!(stopped.get("time_limit_reached").as_bool());
+    assert!(!stopped.get("entry_limit_reached").as_bool());
+    assert_eq!(stopped.get("max_seconds").as_u64(), 0);
+    assert_eq!(
+        target_sizes(&stopped, fixture.root()),
+        sizes(&[("node_modules", 0)])
+    );
+    let target = &stopped.get("targets").as_list()[0];
+    assert!(!target.get("complete").as_bool());
+    assert_eq!(target.get("tier").as_u64(), 2);
+    assert_eq!(
+        stopped.get("errors").get("unvisited_directories").as_u64(),
+        2
+    );
+
+    assert_eq!(generous.get("status").as_str(), "complete");
+    assert!(!generous.get("time_limit_reached").as_bool());
+    assert_eq!(
+        target_sizes(&generous, fixture.root()),
+        sizes(&[("node_modules", 500), ("apps/site/dist", 700)])
+    );
+}
+
+#[test]
 fn a_spent_entry_budget_gives_a_partial_report() {
     let fixture = Fixture::new("entry-budget");
     for part in ["a", "b", "c"] {

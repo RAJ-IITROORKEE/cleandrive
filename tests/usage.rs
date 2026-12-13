@@ -92,6 +92,7 @@ fn the_report_has_exactly_the_documented_members() {
             "top",
             "folder_depth",
             "max_entries",
+            "max_seconds",
             "totals",
             "folders",
             "largest_files",
@@ -104,7 +105,23 @@ fn the_report_has_exactly_the_documented_members() {
             "errors",
             "error_samples",
             "entry_limit_reached",
+            "time_limit_reached",
             "caution",
+        ]
+    );
+    assert_eq!(report.get("max_seconds"), &Value::Null);
+    assert!(!report.get("time_limit_reached").as_bool());
+    assert_eq!(
+        report.get("folders").as_list()[0].keys(),
+        [
+            "path",
+            "size",
+            "size_text",
+            "files",
+            "depth",
+            "idle_days",
+            "share_percent",
+            "protected"
         ]
     );
     assert_eq!(report.get("schema").as_u64(), 1);
@@ -381,6 +398,60 @@ fn the_entry_budget_stops_the_walk_and_says_so() {
 }
 
 #[test]
+fn the_time_budget_stops_the_walk_and_says_so() {
+    let fixture = small_tree("usage-time");
+
+    // A budget of zero seconds is spent once the first folder is listed.
+    let stopped = report("usage", fixture.root(), &["--max-seconds", "0"]);
+    let generous = report("usage", fixture.root(), &["--max-seconds", "600"]);
+
+    assert_eq!(stopped.get("status").as_str(), "partial");
+    assert!(stopped.get("time_limit_reached").as_bool());
+    assert!(!stopped.get("entry_limit_reached").as_bool());
+    assert_eq!(stopped.get("max_seconds").as_u64(), 0);
+    // Only `top.txt` in the root was seen; `a` and `c` were never listed.
+    assert_eq!(stopped.get("totals").get("bytes").as_u64(), 2000);
+    assert_eq!(
+        stopped.get("errors").get("unvisited_directories").as_u64(),
+        2
+    );
+
+    assert_eq!(generous.get("status").as_str(), "complete");
+    assert!(!generous.get("time_limit_reached").as_bool());
+    assert_eq!(generous.get("max_seconds").as_u64(), 600);
+    assert_eq!(generous.get("totals").get("bytes").as_u64(), 10_000);
+}
+
+#[test]
+fn a_folder_reports_the_age_of_its_newest_file() {
+    let fixture = Fixture::new("usage-folder-age");
+    fixture.file("old/a.bin", 100);
+    fixture.file("old/deep/b.bin", 100);
+    fixture.file("mixed/c.bin", 100);
+    fixture.file("mixed/deep/d.bin", 100);
+    fixture.age_all(300);
+    fixture.age("mixed/deep/d.bin", 12);
+    fixture.dir("empty");
+
+    let report = report("usage", fixture.root(), &["--folder-depth", "1"]);
+
+    let age = |name: &str| {
+        report
+            .get("folders")
+            .as_list()
+            .iter()
+            .find(|folder| relative(folder.get("path").as_str(), fixture.root()) == name)
+            .unwrap_or_else(|| panic!("no folder {name}"))
+            .get("idle_days")
+            .clone()
+    };
+    assert_eq!(age("old"), Value::Number(300));
+    // The newest file anywhere below the folder decides.
+    assert_eq!(age("mixed"), Value::Number(12));
+    assert_eq!(age("empty"), Value::Null);
+}
+
+#[test]
 fn the_report_does_not_depend_on_the_number_of_threads() {
     let fixture = Fixture::new("usage-threads");
     for folder in 0..30 {
@@ -417,7 +488,7 @@ fn the_report_does_not_depend_on_the_number_of_threads() {
 fn invalid_arguments_are_refused_with_empty_stdout() {
     let fixture = small_tree("usage-arguments");
     let root = fixture.root().to_str().unwrap();
-    let refused: [&[&str]; 12] = [
+    let refused: [&[&str]; 13] = [
         &["usage"],
         &["usage", "--json"],
         &["usage", root],
@@ -431,6 +502,7 @@ fn invalid_arguments_are_refused_with_empty_stdout() {
         &["usage", root, "--json", "--top", "5", "--top", "6"],
         // An option of another command.
         &["usage", root, "--json", "--depth", "3"],
+        &["usage", root, "--json", "--max-seconds", "86401"],
     ];
 
     for arguments in refused {

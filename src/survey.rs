@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use crate::budget::Deadline;
 use crate::category::Category;
 use crate::entry::{self, EntryKind};
 use crate::rules::{self, Place};
@@ -38,6 +39,8 @@ pub struct Options {
     /// The walk stops soon after this many directory entries have been seen.
     pub max_entries: u64,
     pub workers: usize,
+    /// The walk stops soon after this moment.
+    pub deadline: Deadline,
     /// Folders down to this many levels below the root get their own total.
     pub folder_depth: u32,
     /// How many rows each ranked list keeps.
@@ -69,6 +72,9 @@ pub struct Folder {
     /// Bytes of every file seen in the folder and below it.
     pub bytes: u64,
     pub files: u64,
+    /// Newest last-write time of a file in the folder or below it, as a
+    /// Windows file time. Zero when no file was seen.
+    pub newest_write: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -91,6 +97,7 @@ pub struct Survey {
     pub candidate_limit_reached: bool,
     pub tally: Tally,
     pub entry_limit_reached: bool,
+    pub time_limit_reached: bool,
 }
 
 /// Walks `root`, which `scope::resolve_root` has already accepted.
@@ -114,10 +121,13 @@ pub fn run(root: &Path, options: &Options) -> Survey {
             protected: false,
             bytes: 0,
             files: 0,
+            newest_write: 0,
         }]),
         entries: AtomicU64::new(0),
         candidates: AtomicU64::new(0),
         stop: AtomicBool::new(false),
+        over_entries: AtomicBool::new(false),
+        timed_out: AtomicBool::new(false),
         candidate_limit_reached: AtomicBool::new(false),
     };
 
@@ -153,8 +163,10 @@ pub fn run(root: &Path, options: &Options) -> Survey {
     for index in (1..folders.len()).rev() {
         if let Some(parent) = folders[index].parent {
             let (bytes, files) = (folders[index].bytes, folders[index].files);
+            let newest_write = folders[index].newest_write;
             folders[parent].bytes = folders[parent].bytes.saturating_add(bytes);
             folders[parent].files = folders[parent].files.saturating_add(files);
+            folders[parent].newest_write = folders[parent].newest_write.max(newest_write);
         }
     }
     total
@@ -169,7 +181,8 @@ pub fn run(root: &Path, options: &Options) -> Survey {
         candidates: total.candidates,
         candidate_limit_reached: shared.candidate_limit_reached.load(Ordering::Relaxed),
         tally: total.tally,
-        entry_limit_reached: shared.stop.load(Ordering::Relaxed),
+        entry_limit_reached: shared.over_entries.load(Ordering::Relaxed),
+        time_limit_reached: shared.timed_out.load(Ordering::Relaxed),
     }
 }
 
@@ -253,8 +266,11 @@ struct Shared<'a> {
     folders: Mutex<Vec<Folder>>,
     entries: AtomicU64,
     candidates: AtomicU64,
-    /// Set once the entry budget is spent; remaining folders are not read.
+    /// Set once a budget is spent; remaining folders are not read.
     stop: AtomicBool,
+    /// Which budget was spent: entries, time, or both.
+    over_entries: AtomicBool,
+    timed_out: AtomicBool,
     candidate_limit_reached: AtomicBool,
 }
 
@@ -330,6 +346,7 @@ impl Shared<'_> {
         let mut uncounted = 0_u64;
         let mut bytes = 0_u64;
         let mut files = 0_u64;
+        let mut newest_write = 0_u64;
         let mut below: Vec<(PathBuf, bool)> = Vec::new();
 
         for item in reader {
@@ -363,6 +380,7 @@ impl Shared<'_> {
                     let protected = job.protected || entry::is_os_owned(&metadata);
                     files += 1;
                     bytes = bytes.saturating_add(size);
+                    newest_write = newest_write.max(written);
                     let total = &mut gathered.categories[category.index()];
                     total.files += 1;
                     total.bytes = total.bytes.saturating_add(size);
@@ -417,6 +435,7 @@ impl Shared<'_> {
         let own = &mut folders[job.bucket];
         own.bytes = own.bytes.saturating_add(bytes);
         own.files = own.files.saturating_add(files);
+        own.newest_write = own.newest_write.max(newest_write);
         for (path, protected) in below {
             let bucket = if job.depth < self.options.folder_depth {
                 folders.push(Folder {
@@ -426,6 +445,7 @@ impl Shared<'_> {
                     protected,
                     bytes: 0,
                     files: 0,
+                    newest_write: 0,
                 });
                 folders.len() - 1
             } else {
@@ -440,13 +460,19 @@ impl Shared<'_> {
         }
     }
 
-    /// Adds to the shared entry count. True once the budget is spent.
+    /// Adds to the shared entry count and looks at the clock. True once the
+    /// entry budget or the time budget is spent.
     fn count_entries(&self, seen: u64) -> bool {
         let total = self
             .entries
             .fetch_add(seen, Ordering::Relaxed)
             .saturating_add(seen);
         if total > self.options.max_entries {
+            self.over_entries.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        if self.options.deadline.passed() {
+            self.timed_out.store(true, Ordering::Relaxed);
             self.stop.store(true, Ordering::Relaxed);
         }
         self.stop.load(Ordering::Relaxed)

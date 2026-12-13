@@ -1,0 +1,71 @@
+name: Release
+
+# Pushing a tag such as v0.6.0 builds the executable from that commit, tests
+# it, and publishes it as a pre-release with its SHA-256.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  RUST_VERSION: "1.97.1"
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal --component clippy --component rustfmt
+          rustup default $env:RUST_VERSION
+          cargo --version
+
+      - name: Check that the tag is the version in Cargo.toml
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version"
+          }
+
+      - name: Test
+        run: cargo test
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Collect the files
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          $name = "cleandrive-$env:GITHUB_REF_NAME-windows-x64.exe"
+          Copy-Item target\release\cleandrive.exe "dist\$name"
+          $reported = & "dist\$name" --version
+          if ($reported -ne "cleandrive $($env:GITHUB_REF_NAME.TrimStart('v'))") {
+            throw "the executable reports '$reported'"
+          }
+          $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          # One line in the format that `sha256sum --check` reads.
+          [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS.txt", "$hash  $name`n")
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $name = "cleandrive-$env:GITHUB_REF_NAME-windows-x64.exe"
+          $notes = @"
+          Early preview. Read-only: it reports what fills a disk and never deletes, moves or changes a file.
+
+          **Install:** download ``$name``, rename it to ``cleandrive.exe`` and put it in a folder on your ``PATH``. Windows 10 or 11, x64. No installer and no runtime are needed.
+
+          **Verify:** ``Get-FileHash .\$name -Algorithm SHA256`` must give the value in ``SHA256SUMS.txt``.
+
+          **Not signed.** The executable has no code-signing certificate, so Windows SmartScreen may warn when it is first run. It was built by this repository's release workflow from the tagged commit.
+
+          What each command does and what its report means: see the README and the ``docs`` folder at this tag.
+          "@
+          gh release create $env:GITHUB_REF_NAME "dist/$name" dist/SHA256SUMS.txt --prerelease --title "CleanDrive $env:GITHUB_REF_NAME (early preview)" --notes $notes

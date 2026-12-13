@@ -10,14 +10,16 @@
 
 use std::fmt::Write as _;
 
+use crate::caches::{self, Location};
 use crate::category::Category;
 use crate::duplicates;
+use crate::json;
 use crate::rules::{self, Rule};
 use crate::sha256;
 use crate::survey::{FileRow, Survey};
 use crate::tier::{self, Clock, Verdict};
 use crate::volume::Volume;
-use crate::walk::{Limits, Outcome, Tally, Target};
+use crate::walk::{Limits, Outcome, Project, Tally, Target};
 
 const SCAN_CAUTION: &str = "Targets are matched by folder name. A tier is a review priority \
 based on the evidence listed, not proof that removing a target is safe. Sizes are logical \
@@ -37,6 +39,18 @@ belong to Windows or to installed software and are shown for size only. Nothing 
 const DUPLICATES_CAUTION: &str = "Files in a group have the same size and the same SHA-256, so \
 they hold the same bytes. That does not say which copy is the one in use, or that any copy is \
 unneeded: two projects may each need their own. Nothing was changed.";
+
+const CACHES_NOTE: &str = "Only default locations are known; a tool set up to keep its cache \
+elsewhere is not found. A known cache that lies inside a tool folder is counted in both lists, \
+so the two totals must not be added. A cache is cleared with the tool that owns it. A tool \
+folder can hold settings, sign-in data, history and work that exists nowhere else. Nothing \
+was changed.";
+
+const PROJECTS_NOTE: &str = "A project is a folder with its own version-control entry, or \
+else the outermost folder with a manifest. Its size leaves out the version-control folder \
+itself and anything in a protected location. Leftovers are the folders that dev scan would \
+report inside it; their tiers follow the same evidence. Idle means no file was written, not \
+that the project is unused. Nothing was changed.";
 
 /// A duplicate group lists at most this many of its files.
 const MAX_GROUP_FILES: usize = 20;
@@ -60,12 +74,20 @@ struct RuleTotal {
     tier1_bytes: u64,
 }
 
-pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: Outcome) -> String {
+pub fn dev_scan(
+    root: &str,
+    limits: &Limits,
+    max_seconds: Option<u64>,
+    clock: &Clock,
+    top: u64,
+    outcome: Outcome,
+) -> String {
     let Outcome {
         targets,
         projects,
         tally,
         entry_limit_reached,
+        time_limit_reached,
     } = outcome;
 
     // Judge every target, then order them: tier 1 first, largest first, and
@@ -151,7 +173,7 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: O
         + tally.other_errors
         + tally.unvisited_directories
         + unrepresentable;
-    let complete = all_exact && failures == 0 && !entry_limit_reached;
+    let complete = all_exact && failures == 0 && !entry_limit_reached && !time_limit_reached;
 
     let mut json = Json::with_capacity(rows.text.len() + 4096);
     json.raw("{\"schema\":1,\"command\":\"dev scan\",\"status\":");
@@ -162,6 +184,8 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: O
     json.number(u64::from(limits.max_depth));
     json.raw(",\"max_entries\":");
     json.number(limits.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(max_seconds);
     json.raw(",\"inactive_days\":");
     json.number(clock.inactive_days);
     json.raw(",\"as_of_unix\":");
@@ -270,6 +294,8 @@ pub fn dev_scan(root: &str, limits: &Limits, clock: &Clock, top: u64, outcome: O
     }
     json.raw("],\n\"entry_limit_reached\":");
     json.boolean(entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(time_limit_reached);
     json.raw(",\n\"caution\":");
     json.string(SCAN_CAUTION);
     json.raw("}\n");
@@ -312,6 +338,7 @@ pub struct UsageSettings {
     pub top: u64,
     pub folder_depth: u32,
     pub max_entries: u64,
+    pub max_seconds: Option<u64>,
 }
 
 pub fn usage(root: &str, settings: &UsageSettings, survey: &Survey) -> String {
@@ -344,6 +371,8 @@ pub fn usage(root: &str, settings: &UsageSettings, survey: &Survey) -> String {
     json.number(u64::from(settings.folder_depth));
     json.raw(",\"max_entries\":");
     json.number(settings.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
     json.raw(",\n\"totals\":{\"files\":");
     json.number(total.files);
     json.raw(",\"bytes\":");
@@ -369,6 +398,8 @@ pub fn usage(root: &str, settings: &UsageSettings, survey: &Survey) -> String {
         json.number(folder.files);
         json.raw(",\"depth\":");
         json.number(u64::from(folder.depth));
+        json.raw(",\"idle_days\":");
+        json.number_or_null(tier::idle_days(folder.newest_write, settings.as_of_unix));
         json.raw(",\"share_percent\":");
         // Widened so that the multiplication cannot overflow.
         let share = u128::from(folder.bytes) * 100 / u128::from(total.bytes).max(1);
@@ -439,11 +470,15 @@ pub fn usage(root: &str, settings: &UsageSettings, survey: &Survey) -> String {
     json.errors(tally, unrepresentable);
     json.raw(",\n\"entry_limit_reached\":");
     json.boolean(survey.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(survey.time_limit_reached);
     json.raw(",\n\"caution\":");
     json.string(USAGE_CAUTION);
     json.raw("}\n");
 
-    let complete = failures(tally) + unrepresentable == 0 && !survey.entry_limit_reached;
+    let complete = failures(tally) + unrepresentable == 0
+        && !survey.entry_limit_reached
+        && !survey.time_limit_reached;
     json.text.insert_str(
         status_at,
         if complete {
@@ -462,6 +497,7 @@ pub struct DuplicateSettings {
     pub max_read_bytes: u64,
     pub as_of_unix: u64,
     pub max_entries: u64,
+    pub max_seconds: Option<u64>,
 }
 
 pub fn duplicates(
@@ -531,8 +567,11 @@ pub fn duplicates(
         rows.raw("}");
     }
 
-    let limits_hit =
-        survey.entry_limit_reached || survey.candidate_limit_reached || found.read_limit_reached;
+    let time_limit_reached = survey.time_limit_reached || found.out_of_time_files > 0;
+    let limits_hit = survey.entry_limit_reached
+        || survey.candidate_limit_reached
+        || found.read_limit_reached
+        || time_limit_reached;
     let complete = failures(&tally) + unrepresentable + found.changed_files == 0 && !limits_hit;
 
     let mut json = Json::with_capacity(rows.text.len() + 4096);
@@ -552,6 +591,8 @@ pub fn duplicates(
     json.number(settings.as_of_unix);
     json.raw(",\"max_entries\":");
     json.number(settings.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
     json.raw(",\n\"totals\":{\"groups\":");
     json.number(u64::try_from(found.groups.len()).unwrap_or(u64::MAX));
     json.raw(",\"extra_copies\":");
@@ -591,6 +632,8 @@ pub fn duplicates(
     json.number(found.unverified_bytes);
     json.raw(",\"unverified_text\":");
     json.size_text(found.unverified_bytes);
+    json.raw(",\"out_of_time_files\":");
+    json.number(found.out_of_time_files);
     json.raw("},\n\"visited\":{\"directories\":");
     json.number(survey.tally.directories);
     json.raw(",\"entries\":");
@@ -609,8 +652,394 @@ pub fn duplicates(
     json.boolean(survey.candidate_limit_reached);
     json.raw(",\"entry_limit_reached\":");
     json.boolean(survey.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(time_limit_reached);
     json.raw(",\n\"caution\":");
     json.string(DUPLICATES_CAUTION);
+    json.raw("}\n");
+    json.text
+}
+
+/// The locations that a list of at most `limit` rows leaves out.
+fn beyond(locations: &[Location], limit: usize) -> &[Location] {
+    locations.get(limit..).unwrap_or_default()
+}
+
+/// Options that shaped a caches report, echoed back in it.
+pub struct CacheSettings {
+    pub top: u64,
+    pub as_of_unix: u64,
+    pub max_entries: u64,
+    pub max_seconds: Option<u64>,
+}
+
+pub fn caches(settings: &CacheSettings, outcome: &caches::Outcome) -> String {
+    let limit = match settings.top {
+        0 => usize::MAX,
+        top => usize::try_from(top).unwrap_or(usize::MAX),
+    };
+    let mut unrepresentable = 0_u64;
+
+    let mut json = Json::with_capacity(16 * 1024);
+    json.raw("{\"schema\":1,\"command\":\"caches\",\"status\":");
+    let status_at = json.text.len();
+    json.raw(",\n\"user_profile\":");
+    json.string_or_null(
+        outcome
+            .user_profile
+            .as_deref()
+            .and_then(|path| path.to_str()),
+    );
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\"as_of_unix\":");
+    json.number(settings.as_of_unix);
+    json.raw(",\"max_entries\":");
+    json.number(settings.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
+
+    let sum = |locations: &[Location]| {
+        locations.iter().fold(0_u64, |bytes, location| {
+            bytes.saturating_add(location.bytes)
+        })
+    };
+    let count = |locations: &[Location]| u64::try_from(locations.len()).unwrap_or(u64::MAX);
+    json.raw(",\n\"totals\":{\"caches\":");
+    json.number(count(&outcome.caches));
+    json.raw(",\"cache_bytes\":");
+    json.number(sum(&outcome.caches));
+    json.raw(",\"cache_text\":");
+    json.size_text(sum(&outcome.caches));
+    json.raw(",\"tool_folders\":");
+    json.number(count(&outcome.tool_folders));
+    json.raw(",\"tool_folder_bytes\":");
+    json.number(sum(&outcome.tool_folders));
+    json.raw(",\"tool_folder_text\":");
+    json.size_text(sum(&outcome.tool_folders));
+
+    json.raw("},\n\"caches\":[");
+    unrepresentable += json.locations(&outcome.caches, limit, settings.as_of_unix);
+    json.raw("],\n\"tool_folders\":[");
+    unrepresentable += json.locations(&outcome.tool_folders, limit, settings.as_of_unix);
+
+    json.raw("],\n\"omitted\":{\"caches\":");
+    json.number(count(beyond(&outcome.caches, limit)));
+    json.raw(",\"cache_bytes\":");
+    json.number(sum(beyond(&outcome.caches, limit)));
+    json.raw(",\"cache_text\":");
+    json.size_text(sum(beyond(&outcome.caches, limit)));
+    json.raw(",\"tool_folders\":");
+    json.number(count(beyond(&outcome.tool_folders, limit)));
+    json.raw(",\"tool_folder_bytes\":");
+    json.number(sum(beyond(&outcome.tool_folders, limit)));
+    json.raw(",\"tool_folder_text\":");
+    json.size_text(sum(beyond(&outcome.tool_folders, limit)));
+    json.raw("},\n\"known_locations\":{\"checked\":");
+    json.number(u64::try_from(caches::known_locations()).unwrap_or(u64::MAX));
+    json.raw(",\"not_found\":");
+    json.number(outcome.not_found);
+    json.raw(",\"refused\":");
+    json.number(outcome.refused);
+    json.raw(",\"unmeasured\":");
+    json.number(outcome.unmeasured);
+    json.raw("},\n\"visited\":{\"directories\":");
+    json.number(outcome.tally.directories);
+    json.raw(",\"entries\":");
+    json.number(outcome.tally.entries);
+    json.raw("},\n\"pruned\":{\"links\":");
+    json.number(outcome.tally.links);
+    json.raw(",\"not_local\":");
+    json.number(outcome.tally.not_local);
+    json.raw("},\n");
+    json.errors(&outcome.tally, unrepresentable);
+    json.raw(",\n\"entry_limit_reached\":");
+    json.boolean(outcome.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(outcome.time_limit_reached);
+    json.raw(",\n\"note\":");
+    json.string(CACHES_NOTE);
+    json.raw("}\n");
+
+    let complete = failures(&outcome.tally) + unrepresentable + outcome.unmeasured == 0
+        && !outcome.entry_limit_reached
+        && !outcome.time_limit_reached;
+    json.text.insert_str(
+        status_at,
+        if complete {
+            "\"complete\""
+        } else {
+            "\"partial\""
+        },
+    );
+    json.text
+}
+
+/// Options that shaped a projects report, echoed back in it.
+pub struct ProjectSettings {
+    pub top: u64,
+    pub max_seconds: Option<u64>,
+}
+
+/// What is known about one project after its records are added up.
+struct ProjectRow<'a> {
+    root: &'a Project,
+    bytes: u64,
+    files: u64,
+    newest_write: u64,
+    complete: bool,
+    leftovers: TierTotal,
+    tier1: TierTotal,
+}
+
+pub fn projects(
+    root: &str,
+    limits: &Limits,
+    settings: &ProjectSettings,
+    clock: &Clock,
+    outcome: &Outcome,
+) -> String {
+    let records = &outcome.projects;
+
+    // Which record each record's numbers belong to: the nearest folder at
+    // or above it with its own version-control entry, or else the outermost
+    // folder with a manifest. `None` for a plain container.
+    let row_of: Vec<Option<usize>> = (0..records.len())
+        .map(|index| {
+            let mut outermost = None;
+            let mut at = Some(index);
+            while let Some(current) = at {
+                let record = &records[current];
+                if record.repository.is_some() {
+                    return Some(current);
+                }
+                if record.is_project_root {
+                    outermost = Some(current);
+                }
+                at = record.parent;
+            }
+            outermost
+        })
+        .collect();
+
+    let mut rows: Vec<Option<ProjectRow>> = records.iter().map(|_| None).collect();
+    for (index, record) in records.iter().enumerate() {
+        let Some(owner) = row_of[index] else {
+            continue;
+        };
+        let row = rows[owner].get_or_insert_with(|| ProjectRow {
+            root: &records[owner],
+            bytes: 0,
+            files: 0,
+            newest_write: 0,
+            complete: true,
+            leftovers: TierTotal::default(),
+            tier1: TierTotal::default(),
+        });
+        row.bytes = row.bytes.saturating_add(record.own_bytes);
+        row.files = row.files.saturating_add(record.own_files);
+        row.newest_write = row.newest_write.max(record.newest_write);
+        row.complete &= record.evidence_complete;
+    }
+
+    let mut loose = TierTotal::default();
+    for target in &outcome.targets {
+        let Some(row) = row_of[target.project].and_then(|owner| rows[owner].as_mut()) else {
+            loose.targets += 1;
+            loose.bytes = loose.bytes.saturating_add(target.logical_bytes);
+            continue;
+        };
+        row.bytes = row.bytes.saturating_add(target.logical_bytes);
+        row.files = row.files.saturating_add(target.files);
+        row.newest_write = row.newest_write.max(target.newest_write);
+        row.complete &= target.complete;
+        row.leftovers.targets += 1;
+        row.leftovers.bytes = row.leftovers.bytes.saturating_add(target.logical_bytes);
+        if tier::judge(target, &records[target.project], clock).tier == 1 {
+            row.tier1.targets += 1;
+            row.tier1.bytes = row.tier1.bytes.saturating_add(target.logical_bytes);
+        }
+    }
+
+    // Most leftovers first, then the larger project, then by path.
+    let mut rows: Vec<ProjectRow> = rows.into_iter().flatten().collect();
+    rows.sort_unstable_by(|left, right| {
+        right
+            .leftovers
+            .bytes
+            .cmp(&left.leftovers.bytes)
+            .then_with(|| right.bytes.cmp(&left.bytes))
+            .then_with(|| left.root.path.cmp(&right.root.path))
+    });
+
+    let limit = match settings.top {
+        0 => usize::MAX,
+        top => usize::try_from(top).unwrap_or(usize::MAX),
+    };
+    let mut unrepresentable = 0_u64;
+    let mut listed = 0_usize;
+    let mut total = TierTotal::default();
+    let mut total_leftovers = TierTotal::default();
+    let mut total_tier1 = TierTotal::default();
+    let mut omitted = TierTotal::default();
+    let mut omitted_leftover_bytes = 0_u64;
+    let mut all_complete = true;
+    let mut lines = Json::with_capacity(8 * 1024);
+
+    for row in &rows {
+        let Some(path) = row.root.path.to_str() else {
+            unrepresentable += 1;
+            continue;
+        };
+        total.targets += 1;
+        total.bytes = total.bytes.saturating_add(row.bytes);
+        total_leftovers.targets += row.leftovers.targets;
+        total_leftovers.bytes = total_leftovers.bytes.saturating_add(row.leftovers.bytes);
+        total_tier1.targets += row.tier1.targets;
+        total_tier1.bytes = total_tier1.bytes.saturating_add(row.tier1.bytes);
+        all_complete &= row.complete;
+        if listed >= limit {
+            omitted.targets += 1;
+            omitted.bytes = omitted.bytes.saturating_add(row.bytes);
+            omitted_leftover_bytes = omitted_leftover_bytes.saturating_add(row.leftovers.bytes);
+            continue;
+        }
+        lines.raw(if listed == 0 { "\n" } else { ",\n" });
+        listed += 1;
+
+        let idle_days = tier::idle_days(row.newest_write, clock.as_of_unix);
+        lines.raw("{\"path\":");
+        lines.string(path);
+        lines.raw(",\"size\":");
+        lines.number(row.bytes);
+        lines.raw(",\"size_text\":");
+        lines.size_text(row.bytes);
+        lines.raw(",\"files\":");
+        lines.number(row.files);
+        lines.raw(",\"leftover_targets\":");
+        lines.number(row.leftovers.targets);
+        lines.raw(",\"leftover_bytes\":");
+        lines.number(row.leftovers.bytes);
+        lines.raw(",\"leftover_text\":");
+        lines.size_text(row.leftovers.bytes);
+        lines.raw(",\"leftover_percent\":");
+        // Widened so that the multiplication cannot overflow.
+        let share = u128::from(row.leftovers.bytes) * 100 / u128::from(row.bytes).max(1);
+        lines.number(u64::try_from(share).unwrap_or(100));
+        lines.raw(",\"tier1_targets\":");
+        lines.number(row.tier1.targets);
+        lines.raw(",\"tier1_bytes\":");
+        lines.number(row.tier1.bytes);
+        lines.raw(",\"tier1_text\":");
+        lines.size_text(row.tier1.bytes);
+        lines.raw(",\"idle_days\":");
+        lines.number_or_null(idle_days);
+        lines.raw(",\"state\":");
+        lines.string(match idle_days {
+            None => "unknown",
+            Some(days) if days < clock.inactive_days => "active",
+            Some(_) => "idle",
+        });
+        lines.raw(",\"version_control\":");
+        lines.string_or_null(match row.root.repository {
+            Some(kind) => Some(kind),
+            None if row.root.version_controlled => Some("above"),
+            None => None,
+        });
+        lines.raw(",\"manifests\":[");
+        for (position, name) in row.root.manifests.names().enumerate() {
+            if position > 0 {
+                lines.raw(",");
+            }
+            lines.string(name);
+        }
+        lines.raw("],\"complete\":");
+        lines.boolean(row.complete);
+        lines.raw("}");
+    }
+
+    let tally = &outcome.tally;
+    let complete = all_complete
+        && failures(tally) + unrepresentable == 0
+        && !outcome.entry_limit_reached
+        && !outcome.time_limit_reached;
+
+    let mut json = Json::with_capacity(lines.text.len() + 4096);
+    json.raw("{\"schema\":1,\"command\":\"projects\",\"status\":");
+    json.string(if complete { "complete" } else { "partial" });
+    json.raw(",\n\"root\":");
+    json.string(root);
+    json.raw(",\"max_depth\":");
+    json.number(u64::from(limits.max_depth));
+    json.raw(",\"max_entries\":");
+    json.number(limits.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
+    json.raw(",\"inactive_days\":");
+    json.number(clock.inactive_days);
+    json.raw(",\"as_of_unix\":");
+    json.number(clock.as_of_unix);
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\n\"totals\":{\"projects\":");
+    json.number(total.targets);
+    json.raw(",\"bytes\":");
+    json.number(total.bytes);
+    json.raw(",\"bytes_text\":");
+    json.size_text(total.bytes);
+    json.raw(",\"leftover_targets\":");
+    json.number(total_leftovers.targets);
+    json.raw(",\"leftover_bytes\":");
+    json.number(total_leftovers.bytes);
+    json.raw(",\"leftover_text\":");
+    json.size_text(total_leftovers.bytes);
+    json.raw(",\"tier1_targets\":");
+    json.number(total_tier1.targets);
+    json.raw(",\"tier1_bytes\":");
+    json.number(total_tier1.bytes);
+    json.raw(",\"tier1_text\":");
+    json.size_text(total_tier1.bytes);
+    json.raw("},\n\"projects\":[");
+    json.raw(&lines.text);
+    json.raw(if listed == 0 { "]" } else { "\n]" });
+    json.raw(",\n\"omitted\":{\"projects\":");
+    json.number(omitted.targets);
+    json.raw(",\"bytes\":");
+    json.number(omitted.bytes);
+    json.raw(",\"bytes_text\":");
+    json.size_text(omitted.bytes);
+    json.raw(",\"leftover_bytes\":");
+    json.number(omitted_leftover_bytes);
+    json.raw(",\"leftover_text\":");
+    json.size_text(omitted_leftover_bytes);
+    json.raw("},\n\"outside_projects\":{\"leftover_targets\":");
+    json.number(loose.targets);
+    json.raw(",\"leftover_bytes\":");
+    json.number(loose.bytes);
+    json.raw(",\"leftover_text\":");
+    json.size_text(loose.bytes);
+    json.raw("},\n\"visited\":{\"directories\":");
+    json.number(tally.directories);
+    json.raw(",\"entries\":");
+    json.number(tally.entries);
+    json.raw("},\n\"pruned\":{\"links\":");
+    json.number(tally.links);
+    json.raw(",\"not_local\":");
+    json.number(tally.not_local);
+    json.raw(",\"version_control\":");
+    json.number(tally.version_control);
+    json.raw(",\"protected\":");
+    json.number(tally.protected);
+    json.raw(",\"beyond_depth\":");
+    json.number(tally.beyond_depth);
+    json.raw("},\n");
+    json.errors(tally, unrepresentable);
+    json.raw(",\n\"entry_limit_reached\":");
+    json.boolean(outcome.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(outcome.time_limit_reached);
+    json.raw(",\n\"note\":");
+    json.string(PROJECTS_NOTE);
     json.raw("}\n");
     json.text
 }
@@ -675,23 +1104,7 @@ impl Json {
 
     /// Appends any text as a JSON string.
     fn string(&mut self, value: &str) {
-        self.text.push('"');
-        for character in value.chars() {
-            match character {
-                '"' => self.text.push_str("\\\""),
-                '\\' => self.text.push_str("\\\\"),
-                '\n' => self.text.push_str("\\n"),
-                '\r' => self.text.push_str("\\r"),
-                '\t' => self.text.push_str("\\t"),
-                control if control.is_control() => {
-                    // Every control character is in the Basic Multilingual
-                    // Plane, so one four-digit escape is always enough.
-                    let _ = write!(self.text, "\\u{:04x}", u32::from(control));
-                }
-                other => self.text.push(other),
-            }
-        }
-        self.text.push('"');
+        json::push_string(&mut self.text, value);
     }
 
     /// Appends ranked file rows, one per line, and returns how many were
@@ -721,6 +1134,66 @@ impl Json {
                 self.boolean(row.protected);
             }
             self.raw("}");
+        }
+        if listed > 0 {
+            self.raw("\n");
+        }
+        skipped
+    }
+
+    /// Appends at most `limit` measured locations, one per line, and
+    /// returns how many were left out because their path is not valid Unicode.
+    fn locations(&mut self, locations: &[Location], limit: usize, as_of_unix: u64) -> u64 {
+        let mut skipped = 0;
+        let mut listed = 0;
+        for location in locations.iter().take(limit) {
+            let Some(path) = location.path.to_str() else {
+                skipped += 1;
+                continue;
+            };
+            self.raw(if listed == 0 { "\n" } else { ",\n" });
+            listed += 1;
+            self.raw("{\"id\":");
+            self.string(&location.id);
+            self.raw(",\"kind\":");
+            self.string(location.kind.as_str());
+            self.raw(",\"path\":");
+            self.string(path);
+            self.raw(",\"size\":");
+            self.number(location.bytes);
+            self.raw(",\"size_text\":");
+            self.size_text(location.bytes);
+            self.raw(",\"files\":");
+            self.number(location.files);
+            self.raw(",\"idle_days\":");
+            self.number_or_null(tier::idle_days(location.newest_write, as_of_unix));
+            self.raw(",\"complete\":");
+            self.boolean(location.complete);
+            self.raw(",\"description\":");
+            self.string(location.description);
+            if location.kind == caches::Kind::ToolFolder {
+                self.raw(",\"sensitive\":");
+                self.boolean(location.sensitive);
+            } else {
+                self.raw(",\"clear_with\":");
+                self.string(location.clear_with);
+            }
+            self.raw(",\"largest\":[");
+            for (position, part) in location.parts.iter().enumerate() {
+                if position > 0 {
+                    self.raw(",");
+                }
+                self.raw("{\"name\":");
+                self.string(&part.name);
+                self.raw(",\"size\":");
+                self.number(part.bytes);
+                self.raw(",\"size_text\":");
+                self.size_text(part.bytes);
+                self.raw(",\"idle_days\":");
+                self.number_or_null(tier::idle_days(part.newest_write, as_of_unix));
+                self.raw("}");
+            }
+            self.raw("]}");
         }
         if listed > 0 {
             self.raw("\n");
@@ -856,7 +1329,7 @@ impl Json {
 
 /// A size as people read it: one decimal, in the 1024-based units that
 /// Windows Explorer shows as KB, MB and GB.
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
 
     if bytes < 1024 {

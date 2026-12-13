@@ -83,6 +83,15 @@ impl ManifestSet {
         self.0 == 0
     }
 
+    /// The manifests that were seen, in the order of the table above.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        KNOWN
+            .iter()
+            .enumerate()
+            .filter(move |(index, _)| self.0 & (1 << index) != 0)
+            .map(|(_, entry)| entry.pattern)
+    }
+
     /// The first manifest seen that belongs to one of the wanted ecosystems.
     pub fn first_for(self, ecosystems: u16) -> Option<&'static str> {
         KNOWN

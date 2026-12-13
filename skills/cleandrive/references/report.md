@@ -48,7 +48,7 @@ One top-level member per line, one target per line.
 | `status` | `complete`, or `partial` when something in `errors` is not zero or the entry limit was reached. With `partial`, every number describes only what was seen. |
 | `root`, `stale_days`, `as_of_unix`, `top`, `folder_depth`, `max_entries` | The folder and the settings that were used. |
 | `totals` | Every file seen: `files`, `bytes`, `bytes_text`. |
-| `folders[]` | `path`, `size`, `size_text`, `files`, `depth`, `share_percent`, `protected`. The `top` largest folders down to `folder_depth` levels below the root, largest first. A folder's numbers cover everything below it, so a folder and the folder above it overlap. |
+| `folders[]` | `path`, `size`, `size_text`, `files`, `depth`, `idle_days`, `share_percent`, `protected`. The `top` largest folders down to `folder_depth` levels below the root, largest first. A folder's numbers cover everything below it, so a folder and the folder above it overlap. |
 | `largest_files[]` | `path`, `size`, `size_text`, `category`, `idle_days`, `protected`. The `top` largest files anywhere. |
 | `stale_files[]` | `path`, `size`, `size_text`, `category`, `idle_days`. The `top` largest unprotected files not written for `stale_days`. |
 | `stale_totals` | All stale, unprotected files, listed or not: `files`, `bytes`, `bytes_text`. |
@@ -73,7 +73,7 @@ One top-level member per line, one target per line.
 | `groups[].files[]` | `path` and `idle_days` of up to 20 files of the group, in path order. `more_files` counts the rest. |
 | `omitted` | Groups that `top` left out: `groups`, `wasted_bytes`, `wasted_text`. |
 | `read` | `candidate_files`, `candidate_bytes`, `candidate_text`: files of at least `min_size`. `hashed_files`, `hashed_bytes`, `hashed_text`: files read from start to end. |
-| `skipped` | `hard_links`: extra names of one file, not counted. `changed_files`: changed while being read. `unverified_sets`, `unverified_bytes`, `unverified_text`: sets that look alike but were not read in full because of `--max-read-mb`. |
+| `skipped` | `hard_links`: extra names of one file, not counted. `changed_files`: changed while being read. `unverified_sets`, `unverified_bytes`, `unverified_text`: sets that look alike but were not read in full because of `--max-read-mb`. `out_of_time_files`: files not compared because the time budget ran out. |
 | `pruned` | `links`, `not_local`, and `protected`: locations whose files were left out. |
 | `errors`, `error_samples[]` | Folders that could not be listed and files that could not be read. |
 | `read_limit_reached`, `candidate_limit_reached`, `entry_limit_reached` | Which limit, if any, cut the search short. |
@@ -82,6 +82,64 @@ One top-level member per line, one target per line.
 - The report does not know which copy is in use, or whether each copy is needed where it is. A backup is a duplicate on purpose.
 - Copies on another drive are not seen: one run covers one folder or drive.
 - When `unverified_sets` is not 0, rerunning with `--max-read-mb` raised by `unverified_bytes` settles them.
+
+## `projects`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete`, or `partial` when something in `errors` is not zero, a project is incomplete, or a limit was reached. |
+| `totals` | Over all projects, listed or not: `projects`, `bytes`, `bytes_text`, `leftover_targets`, `leftover_bytes`, `leftover_text`, `tier1_targets`, `tier1_bytes`, `tier1_text`. |
+| `projects[]` | `path`, `size`, `size_text`, `files`, `leftover_targets`, `leftover_bytes`, `leftover_text`, `leftover_percent`, `tier1_targets`, `tier1_bytes`, `tier1_text`, `idle_days`, `state`, `version_control`, `manifests`, `complete`. Most leftovers first; at most `top`. |
+| `omitted` | What `top` left out: `projects`, `bytes`, `bytes_text`, `leftover_bytes`, `leftover_text`. |
+| `outside_projects` | Leftovers that lie in no project: `leftover_targets`, `leftover_bytes`, `leftover_text`. |
+
+- A project is a folder with its own `.git`, `.svn` or `.hg`, or else the outermost folder with a manifest. A repository with many packages is one row.
+- `size` covers everything seen in the project, leftovers included, but not the version-control folder itself.
+- Leftovers are the folders `dev scan` reports, with the same tiers.
+- `state` is `active` when `idle_days` is below `inactive_days`, otherwise `idle`; `unknown` when no file was seen.
+- `version_control` is `.git`, `.svn` or `.hg` when the project folder holds one, `above` when a folder above it does, and `null` otherwise. It does not show that anything is committed or pushed.
+
+## `caches`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete`, or `partial` when something could not be read, a location was left unmeasured, or a limit was reached. `partial` is common, because `Windows\Temp` is rarely readable in full. |
+| `user_profile` | The profile that was looked at. |
+| `totals` | `caches`, `cache_bytes`, `cache_text`, `tool_folders`, `tool_folder_bytes`, `tool_folder_text`. The two byte totals overlap and must not be added. |
+| `caches[]` | Known cache locations that exist, largest first: `id`, `kind` (`cache`, `browser-cache`, `temporary`, `system`), `path`, `size`, `size_text`, `files`, `idle_days`, `complete`, `description`, `clear_with`, `largest[]`. |
+| `tool_folders[]` | Every dot-folder in the user profile, largest first. Same members, with `sensitive` in place of `clear_with`; `kind` is `tool-folder`. |
+| `largest[]` | Up to five parts of a row, largest first: `name`, `size`, `size_text`, `idle_days`. |
+| `omitted` | What `top` left out of the two lists. |
+| `known_locations` | `checked`, `not_found`, `refused` (a link, or below one), `unmeasured` (a limit was reached first). |
+
+- `clear_with` is how the owner of a cache clears it. Show it; never run it.
+- `sensitive: true` marks a folder known to hold keys or credentials.
+- A tool folder can hold settings, sign-in data, history and work that exists nowhere else. The report names its largest parts and does not know what they are worth.
+- Only default locations are known. A missing row can mean the tool is not installed or keeps its cache elsewhere.
+
+## `diff`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete` only when both compared reports were complete. |
+| `compared`, `subject` | The command both reports came from, and what they scanned. |
+| `older`, `newer` | `as_of_unix` and `status` of each report. |
+| `days_between` | Whole days from the older report to the newer. |
+| `totals[]` | `name`, `before`, `before_text`, `after`, `after_text`, `change`, `change_text`, `direction`. |
+| `changes[]` | `list`, `key`, and the same members. The largest movement first; at most `top`. |
+| `omitted.changes`, `unchanged` | Changes that `top` left out, and rows that are the same in both reports. |
+
+- `change` is never negative; `change_text` carries the sign, such as `+5.6 KB` or `-3.9 KB`.
+- `direction` is `grew`, `shrank`, `appeared`, `disappeared`, or `same` for a total.
+- `before` or `after` is `null` on the side where a row is missing. A report lists only its largest rows, so `appeared` can mean "was below the cut before".
+
+## Members every scan shares
+
+| Member | Meaning |
+| --- | --- |
+| `max_seconds` | The time budget that was set with `--max-seconds`, or `null`. |
+| `time_limit_reached` | True when the time budget stopped the scan. The report is then `partial`, and `errors.unvisited_directories` counts what was not read. |
+| `entry_limit_reached` | True when `--max-entries` stopped the scan. |
 
 ## Tiers
 

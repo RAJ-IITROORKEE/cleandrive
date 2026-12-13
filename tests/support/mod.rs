@@ -302,6 +302,29 @@ where
         .args(arguments))
 }
 
+/// Like `cleandrive`, with some environment variables set to folders and
+/// others removed, so that a command which looks at the user's own folders
+/// sees a generated tree instead.
+pub fn cleandrive_with_environment<I, S>(
+    arguments: I,
+    set: &[(&str, &Path)],
+    remove: &[&str],
+) -> Run
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cleandrive"));
+    command.args(arguments);
+    for (name, folder) in set {
+        command.env(name, folder);
+    }
+    for name in remove {
+        command.env_remove(name);
+    }
+    run(&mut command)
+}
+
 fn run(command: &mut Command) -> Run {
     let output = command
         .output()
@@ -379,13 +402,15 @@ pub fn target_sizes(report: &Value, root: &Path) -> BTreeMap<String, u64> {
 
 // -------------------------------------------------------------------- JSON
 
-/// A parsed JSON value. Numbers are whole and non-negative, which is all the
-/// reports contain; anything else fails the test.
+/// A parsed JSON value. Numbers are whole, and non-negative everywhere but
+/// in a JSON-RPC error code; anything else fails the test.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Bool(bool),
     Number(u64),
+    /// A whole number below zero, kept as its distance from zero.
+    Negative(u64),
     Text(String),
     List(Vec<Value>),
     Object(Vec<(String, Value)>),
@@ -510,6 +535,13 @@ impl Parser<'_> {
                 Value::Null
             }
             b'0'..=b'9' => self.number(),
+            b'-' => {
+                self.at += 1;
+                match self.number() {
+                    Value::Number(distance) if distance > 0 => Value::Negative(distance),
+                    other => panic!("expected digits after a minus sign, found {other:?}"),
+                }
+            }
             other => panic!("unexpected byte {other:#04x} at {}", self.at),
         }
     }

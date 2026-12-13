@@ -64,6 +64,17 @@ impl Refusal {
 /// Turns the user's folder argument into an absolute path that is safe to
 /// start a walk from, or says why it is refused.
 pub fn resolve_root(input: &OsStr) -> Result<PathBuf, Refusal> {
+    resolve(input, false)
+}
+
+/// Like `resolve_root` for a location that CleanDrive itself knows, such as
+/// a cache folder inside `AppData`. Such a folder is only measured, so it
+/// may lie inside a protected location. Every other check still applies.
+pub fn resolve_known_location(location: &Path) -> Result<PathBuf, Refusal> {
+    resolve(location.as_os_str(), true)
+}
+
+fn resolve(input: &OsStr, may_be_protected: bool) -> Result<PathBuf, Refusal> {
     if input.is_empty() {
         return Err(Refusal::Empty);
     }
@@ -85,7 +96,7 @@ pub fn resolve_root(input: &OsStr) -> Result<PathBuf, Refusal> {
     if absolute.to_str().is_none() {
         return Err(Refusal::NotUnicode);
     }
-    if rules::is_protected_path(&absolute) {
+    if !may_be_protected && rules::is_protected_path(&absolute) {
         return Err(Refusal::Protected);
     }
     if !volume::drive_kind(letter).is_some_and(volume::DriveKind::is_local) {

@@ -130,6 +130,7 @@ fn the_report_has_exactly_the_documented_members() {
             "max_read_bytes",
             "as_of_unix",
             "max_entries",
+            "max_seconds",
             "totals",
             "groups",
             "omitted",
@@ -142,7 +143,19 @@ fn the_report_has_exactly_the_documented_members() {
             "read_limit_reached",
             "candidate_limit_reached",
             "entry_limit_reached",
+            "time_limit_reached",
             "caution",
+        ]
+    );
+    assert_eq!(
+        report.get("skipped").keys(),
+        [
+            "hard_links",
+            "changed_files",
+            "unverified_sets",
+            "unverified_bytes",
+            "unverified_text",
+            "out_of_time_files"
         ]
     );
     assert_eq!(report.get("min_size").as_u64(), 1024);
@@ -236,6 +249,39 @@ fn the_read_budget_leaves_large_sets_unverified_and_says_so() {
     assert!(report.get("read_limit_reached").as_bool());
     assert_eq!(report.get("status").as_str(), "partial");
     assert_eq!(report.get("read").get("hashed_bytes").as_u64(), 614_400);
+}
+
+#[test]
+fn the_time_budget_leaves_files_uncompared_and_says_so() {
+    let fixture = Fixture::new("duplicates-time");
+    let content = pattern(3000, 251);
+    fixture.file_with("a.bin", &content);
+    fixture.file_with("b.bin", &content);
+
+    // A budget of zero seconds is spent before any file is opened.
+    let stopped = report(
+        "duplicates",
+        fixture.root(),
+        &["--min-size-kb", "1", "--max-seconds", "0"],
+    );
+    let generous = report(
+        "duplicates",
+        fixture.root(),
+        &["--min-size-kb", "1", "--max-seconds", "600"],
+    );
+
+    assert!(stopped.get("groups").as_list().is_empty());
+    assert_eq!(stopped.get("status").as_str(), "partial");
+    assert!(stopped.get("time_limit_reached").as_bool());
+    assert_eq!(stopped.get("skipped").get("out_of_time_files").as_u64(), 2);
+    assert_eq!(stopped.get("read").get("hashed_files").as_u64(), 0);
+
+    assert_eq!(
+        groups(&generous, fixture.root()),
+        ["3000 2 3000: a.bin, b.bin"]
+    );
+    assert_eq!(generous.get("status").as_str(), "complete");
+    assert!(!generous.get("time_limit_reached").as_bool());
 }
 
 #[test]

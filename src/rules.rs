@@ -128,8 +128,15 @@ static STALE_CLONE: Rule = rule(
 );
 
 /// Version-control folders are protected: never matched and never entered.
-pub fn is_version_control(name: &str) -> bool {
-    matches!(name, ".git" | ".svn" | ".hg")
+///
+/// Returns the entry a name stands for, as it is written in reports.
+pub fn version_control_kind(name: &str) -> Option<&'static str> {
+    match name {
+        ".git" => Some(".git"),
+        ".svn" => Some(".svn"),
+        ".hg" => Some(".hg"),
+        _ => None,
+    }
 }
 
 /// The first rule that matches a folder name: exact names, then patterns.

@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use crate::budget::Deadline;
 use crate::entry::{self, EntryKind};
 use crate::manifest::ManifestSet;
 use crate::rules::{self, Place, Rule};
@@ -48,6 +49,11 @@ pub struct Limits {
     /// The walk stops soon after this many directory entries have been seen.
     pub max_entries: u64,
     pub workers: usize,
+    /// The walk stops soon after this moment.
+    pub deadline: Deadline,
+    /// Also keep a record for a project that holds no target, so that a
+    /// report can list every project. The search itself is the same.
+    pub every_project: bool,
 }
 
 pub struct Target {
@@ -66,15 +72,24 @@ pub struct Target {
     pub complete: bool,
 }
 
-/// A folder that directly holds at least one target.
+/// A folder that directly holds at least one target or, when every project
+/// is wanted, a folder that holds a manifest or a version-control entry.
 pub struct Project {
-    /// The nearest folder above this one that also holds a target.
-    parent: Option<usize>,
+    pub path: PathBuf,
+    /// The nearest folder above this one that also has a record.
+    pub parent: Option<usize>,
     /// True when the folder itself holds a manifest or a version-control
     /// entry, which makes it a project and not a plain container of
     /// projects. Only a project takes on the activity of the projects
     /// nested inside it.
-    is_project_root: bool,
+    pub is_project_root: bool,
+    /// The version-control entry directly inside the folder: `.git`, `.svn`
+    /// or `.hg`.
+    pub repository: Option<&'static str>,
+    /// Bytes and number of the files seen in the folder and below it,
+    /// outside targets and outside folders that have a record of their own.
+    pub own_bytes: u64,
+    pub own_files: u64,
     /// Manifest files seen directly inside the folder.
     pub manifests: ManifestSet,
     /// True when the folder, or a folder above it, holds a `.git`, `.svn` or
@@ -220,6 +235,7 @@ pub struct Outcome {
     pub projects: Vec<Project>,
     pub tally: Tally,
     pub entry_limit_reached: bool,
+    pub time_limit_reached: bool,
 }
 
 /// Walks `root`, which `scope::resolve_root` has already accepted.
@@ -243,6 +259,8 @@ pub fn scan(root: &Path, inside_repository: bool, limits: &Limits) -> Outcome {
         found: Mutex::new(Found::default()),
         entries: AtomicU64::new(0),
         stop: AtomicBool::new(false),
+        over_entries: AtomicBool::new(false),
+        timed_out: AtomicBool::new(false),
     };
 
     let mut tally = thread::scope(|scope| {
@@ -281,7 +299,8 @@ pub fn scan(root: &Path, inside_repository: bool, limits: &Limits) -> Outcome {
         targets,
         projects,
         tally,
-        entry_limit_reached: shared.stop.load(Ordering::Relaxed),
+        entry_limit_reached: shared.over_entries.load(Ordering::Relaxed),
+        time_limit_reached: shared.timed_out.load(Ordering::Relaxed),
     }
 }
 
@@ -355,8 +374,11 @@ struct Shared<'a> {
     wake: Condvar,
     found: Mutex<Found>,
     entries: AtomicU64,
-    /// Set once the entry budget is spent; remaining folders are not read.
+    /// Set once a budget is spent; remaining folders are not read.
     stop: AtomicBool,
+    /// Which budget was spent: entries, time, or both.
+    over_entries: AtomicBool,
+    timed_out: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -458,7 +480,7 @@ impl Shared<'_> {
         let mut listing = Listing::default();
         let mut manifests = ManifestSet::default();
         let mut version_controlled = search.version_controlled;
-        let mut has_own_repository = false;
+        let mut repository: Option<&'static str> = None;
         let mut matched: Vec<(PathBuf, &'static Rule)> = Vec::new();
         let mut to_search: Vec<PathBuf> = Vec::new();
         let mut unsearched = false;
@@ -487,17 +509,19 @@ impl Shared<'_> {
                 EntryKind::NotLocal => tally.not_local += 1,
                 EntryKind::OsDirectory => tally.protected += 1,
                 EntryKind::File => {
+                    listing.files += 1;
+                    listing.bytes = listing.bytes.saturating_add(metadata.len());
                     listing.newest_write = listing.newest_write.max(metadata.last_write_time());
                     if let Some(name) = name {
                         manifests.note(name);
                         // A Git worktree or submodule has a `.git` file.
-                        has_own_repository |= rules::is_version_control(name);
+                        repository = repository.or(rules::version_control_kind(name));
                     }
                 }
                 EntryKind::Directory => {
-                    if name.is_some_and(rules::is_version_control) {
+                    if let Some(kind) = name.and_then(rules::version_control_kind) {
                         tally.version_control += 1;
-                        has_own_repository = true;
+                        repository = repository.or(Some(kind));
                     } else if name.is_some_and(|name| rules::is_protected_child(place, name)) {
                         tally.protected += 1;
                     } else if let Some(rule) = name.and_then(rules::match_directory) {
@@ -512,18 +536,21 @@ impl Shared<'_> {
             }
         }
         self.count_entries(listing.uncounted);
-        version_controlled |= has_own_repository;
+        version_controlled |= repository.is_some();
 
         let evidence_complete = !listing.broken && !unsearched;
-        let scope = if matched.is_empty() {
-            self.note_evidence(search.scope, listing.newest_write, evidence_complete);
-            search.scope
-        } else {
+        let is_project_root = repository.is_some() || !manifests.is_empty();
+        let wants_record = !matched.is_empty() || (self.limits.every_project && is_project_root);
+        let scope = if wants_record {
             let mut found = lock(&self.found);
             let project = found.projects.len();
             found.projects.push(Project {
+                path: folder.to_path_buf(),
                 parent: search.scope,
-                is_project_root: has_own_repository || !manifests.is_empty(),
+                is_project_root,
+                repository,
+                own_bytes: listing.bytes,
+                own_files: listing.files,
                 manifests,
                 version_controlled,
                 newest_write: listing.newest_write,
@@ -546,6 +573,9 @@ impl Shared<'_> {
                 });
             }
             Some(project)
+        } else {
+            self.note_evidence(search.scope, &listing, evidence_complete);
+            search.scope
         };
 
         let below = Search {
@@ -636,29 +666,37 @@ impl Shared<'_> {
         spent
     }
 
-    /// Adds to the shared entry count. True once the budget is spent.
+    /// Adds to the shared entry count and looks at the clock. True once the
+    /// entry budget or the time budget is spent.
     fn count_entries(&self, seen: u64) -> bool {
         let total = self
             .entries
             .fetch_add(seen, Ordering::Relaxed)
             .saturating_add(seen);
         if total > self.limits.max_entries {
+            self.over_entries.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        if self.limits.deadline.passed() {
+            self.timed_out.store(true, Ordering::Relaxed);
             self.stop.store(true, Ordering::Relaxed);
         }
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// Adds what a folder without targets showed to the project above it.
-    fn note_evidence(&self, scope: Option<usize>, newest_write: u64, complete: bool) {
+    /// Adds what a folder without a record showed to the project above it.
+    fn note_evidence(&self, scope: Option<usize>, listing: &Listing, complete: bool) {
         let Some(project) = scope else {
             return;
         };
-        if newest_write == 0 && complete {
+        if listing.files == 0 && complete {
             return;
         }
         let mut found = lock(&self.found);
         let project = &mut found.projects[project];
-        project.newest_write = project.newest_write.max(newest_write);
+        project.own_bytes = project.own_bytes.saturating_add(listing.bytes);
+        project.own_files = project.own_files.saturating_add(listing.files);
+        project.newest_write = project.newest_write.max(listing.newest_write);
         project.evidence_complete &= complete;
     }
 
