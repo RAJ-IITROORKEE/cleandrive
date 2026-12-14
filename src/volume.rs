@@ -17,8 +17,10 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
+use std::path::Path;
 use std::ptr;
 
 #[link(name = "kernel32")]
@@ -57,6 +59,13 @@ const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_CDROM: u32 = 5;
 const DRIVE_RAMDISK: u32 = 6;
+
+// Access right and flags of `CreateFileW`: read attributes only, allow a
+// folder to be opened, and open a link itself instead of its destination.
+// <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew>
+const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// `MAX_PATH + 1`, the buffer length the documentation asks for.
 const NAME_BUFFER: usize = 261;
@@ -243,4 +252,16 @@ pub fn file_identity(file: &File) -> Option<FileIdentity> {
         file_index: (u64::from(information[FILE_INDEX_HIGH]) << 32)
             | u64::from(information[FILE_INDEX_LOW]),
     })
+}
+
+/// Which folder or file on disk a path refers to right now. The path is
+/// opened only to read its attributes, and a link is identified itself,
+/// never its destination.
+pub fn path_identity(path: &Path) -> Option<FileIdentity> {
+    let opened = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    file_identity(&opened)
 }

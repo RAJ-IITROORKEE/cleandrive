@@ -14,6 +14,7 @@ use crate::caches::{self, Location};
 use crate::category::Category;
 use crate::duplicates;
 use crate::json;
+use crate::plan::{self, Plan};
 use crate::rules::{self, Rule};
 use crate::sha256;
 use crate::survey::{FileRow, Survey};
@@ -51,6 +52,16 @@ else the outermost folder with a manifest. Its size leaves out the version-contr
 itself and anything in a protected location. Leftovers are the folders that dev scan would \
 report inside it; their tiers follow the same evidence. Idle means no file was written, not \
 that the project is unused. Nothing was changed.";
+
+const PLAN_NEXT: &str = "Nothing was removed, and this version has no command that removes. \
+Show the items to the person with their numbers and let them decide. A later version will act \
+only on the item numbers a person approved, will first check every item against this plan, \
+and will move it to the Recycle Bin.";
+
+const PLAN_CAUTION: &str = "An item is a leftover folder that is tier 1 by evidence, or one \
+that the person named. Tier 1 is a review priority, not proof that removing the folder is \
+safe. Sizes are logical bytes, not a promise of space that would be freed. A folder that has \
+changed since this plan was made no longer matches its item.";
 
 /// A duplicate group lists at most this many of its files.
 const MAX_GROUP_FILES: usize = 20;
@@ -1040,6 +1051,153 @@ pub fn projects(
     json.boolean(outcome.time_limit_reached);
     json.raw(",\n\"note\":");
     json.string(PROJECTS_NOTE);
+    json.raw("}\n");
+    json.text
+}
+
+/// Options that shaped a plan, echoed back in it.
+pub struct PlanSettings {
+    pub top: u64,
+    pub max_seconds: Option<u64>,
+}
+
+pub fn plan(
+    root: &str,
+    limits: &Limits,
+    settings: &PlanSettings,
+    clock: &Clock,
+    outcome: &Outcome,
+    plan: &Plan,
+) -> String {
+    let tally = &outcome.tally;
+    let mut bytes = 0_u64;
+    let mut files = 0_u64;
+    let mut named = 0_u64;
+    let mut lines = Json::with_capacity(4096);
+    for (index, item) in plan.items.iter().enumerate() {
+        let target = item.target;
+        bytes = bytes.saturating_add(target.logical_bytes);
+        files = files.saturating_add(target.files);
+        named += u64::from(item.named);
+
+        lines.raw(if index == 0 { "\n" } else { ",\n" });
+        lines.raw("{\"number\":");
+        lines.number(u64::try_from(index + 1).unwrap_or(u64::MAX));
+        lines.raw(",\"path\":");
+        lines.string(item.path);
+        lines.raw(",\"kind\":\"folder\",\"rule\":");
+        lines.string(target.rule.id);
+        lines.raw(",\"source\":");
+        lines.string(if item.named { "named" } else { "tier-1" });
+        lines.raw(",\"tier\":");
+        lines.number(u64::from(item.verdict.tier));
+        lines.raw(",\"why\":[");
+        for (position, reason) in item.verdict.why.iter().enumerate() {
+            if position > 0 {
+                lines.raw(",");
+            }
+            lines.string(reason);
+        }
+        lines.raw("],\"size\":");
+        lines.number(target.logical_bytes);
+        lines.raw(",\"size_text\":");
+        lines.size_text(target.logical_bytes);
+        lines.raw(",\"files\":");
+        lines.number(target.files);
+        lines.raw(",\"newest_write\":");
+        lines.number(target.newest_write);
+        lines.raw(",\"idle_days\":");
+        lines.number_or_null(item.verdict.idle_days);
+        lines.raw(",\"manifest\":");
+        lines.string_or_null(item.verdict.manifest);
+        lines.raw(",\"description\":");
+        lines.string(target.rule.description);
+        lines.raw(",\"regenerate\":");
+        lines.string(target.rule.regenerate);
+        lines.raw(",\"volume_serial\":");
+        lines.number(u64::from(item.identity.volume_serial));
+        // As text: larger than a reader that uses floating point can hold.
+        lines.raw(",\"file_id\":");
+        lines.string(&item.identity.file_index.to_string());
+        lines.raw("}");
+    }
+    let count = u64::try_from(plan.items.len()).unwrap_or(u64::MAX);
+
+    let complete = failures(tally) + plan.unidentified == 0
+        && !outcome.entry_limit_reached
+        && !outcome.time_limit_reached;
+    let mut json = Json::with_capacity(lines.text.len() + 4096);
+    json.raw("{\"schema\":1,\"command\":\"plan\",\"status\":");
+    json.string(if complete { "complete" } else { "partial" });
+    json.raw(",\n\"root\":");
+    json.string(root);
+    json.raw(",\"max_depth\":");
+    json.number(u64::from(limits.max_depth));
+    json.raw(",\"max_entries\":");
+    json.number(limits.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
+    json.raw(",\"inactive_days\":");
+    json.number(clock.inactive_days);
+    json.raw(",\"as_of_unix\":");
+    json.number(clock.as_of_unix);
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\n\"plan_id\":");
+    json.string(&sha256::to_hex(&plan::id(&plan.items)));
+    json.raw(",\n\"totals\":{\"items\":");
+    json.number(count);
+    json.raw(",\"bytes\":");
+    json.number(bytes);
+    json.raw(",\"bytes_text\":");
+    json.size_text(bytes);
+    json.raw(",\"files\":");
+    json.number(files);
+    json.raw(",\"tier1_items\":");
+    json.number(count - named);
+    json.raw(",\"named_items\":");
+    json.number(named);
+    json.raw("},\n\"items\":[");
+    json.raw(&lines.text);
+    json.raw(if plan.items.is_empty() { "]" } else { "\n]" });
+    json.raw(",\n\"not_planned\":{\"tier1_targets\":");
+    json.number(plan.tier1_left_out.targets);
+    json.raw(",\"tier1_bytes\":");
+    json.number(plan.tier1_left_out.bytes);
+    json.raw(",\"tier1_text\":");
+    json.size_text(plan.tier1_left_out.bytes);
+    json.raw(",\"tier2_targets\":");
+    json.number(plan.tier2_left_out.targets);
+    json.raw(",\"tier2_bytes\":");
+    json.number(plan.tier2_left_out.bytes);
+    json.raw(",\"tier2_text\":");
+    json.size_text(plan.tier2_left_out.bytes);
+    json.raw(",\"unidentified\":");
+    json.number(plan.unidentified);
+    json.raw("},\n\"visited\":{\"directories\":");
+    json.number(tally.directories);
+    json.raw(",\"entries\":");
+    json.number(tally.entries);
+    json.raw("},\n\"pruned\":{\"links\":");
+    json.number(tally.links);
+    json.raw(",\"not_local\":");
+    json.number(tally.not_local);
+    json.raw(",\"version_control\":");
+    json.number(tally.version_control);
+    json.raw(",\"protected\":");
+    json.number(tally.protected);
+    json.raw(",\"beyond_depth\":");
+    json.number(tally.beyond_depth);
+    json.raw("},\n");
+    json.errors(tally, 0);
+    json.raw(",\n\"entry_limit_reached\":");
+    json.boolean(outcome.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(outcome.time_limit_reached);
+    json.raw(",\n\"next\":");
+    json.string(PLAN_NEXT);
+    json.raw(",\n\"caution\":");
+    json.string(PLAN_CAUTION);
     json.raw("}\n");
     json.text
 }

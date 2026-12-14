@@ -21,8 +21,14 @@ struct Session {
 
 impl Session {
     fn start() -> Self {
+        Session::start_with(&[])
+    }
+
+    /// Starts the server with more arguments after `mcp`.
+    fn start_with(arguments: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cleandrive"))
             .arg("mcp")
+            .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -172,6 +178,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "usage",
             "dev_scan",
             "projects",
+            "plan",
             "caches",
             "duplicates",
             "diff",
@@ -397,9 +404,132 @@ fn a_report_can_be_saved_and_two_of_them_compared() {
 }
 
 #[test]
-fn mcp_takes_no_arguments() {
-    let run = support::cleandrive(["mcp", "--json"]);
+fn a_plan_can_be_made_with_folders_the_user_named() {
+    let fixture = Fixture::new("mcp-plan");
+    fixture.dir("scanned/shop/.git");
+    fixture.file("scanned/shop/package.json", 30);
+    fixture.file("scanned/shop/node_modules/a.js", 5000);
+    fixture.file("scanned/loose/tmp/x.tmp", 700);
+    fixture.age_all(100);
+    let before = fixture.snapshot();
+    let scanned = json_path(&fixture.path("scanned"));
+    let named = json_path(&fixture.path("scanned/loose/tmp"));
+    let mut session = Session::start();
 
-    assert_eq!(run.status, Some(2));
-    assert_eq!(run.stdout, "");
+    let result = session.call(
+        "plan",
+        &format!(r#"{{"folder":"{scanned}","include":["{named}"]}}"#),
+    );
+
+    assert!(!result.get("isError").as_bool(), "{}", text_of(&result));
+    let plan = parse_json(text_of(&result));
+    assert_eq!(plan.get("command").as_str(), "plan");
+    let sources: Vec<&str> = plan
+        .get("items")
+        .as_list()
+        .iter()
+        .map(|item| item.get("source").as_str())
+        .collect();
+    assert_eq!(sources, ["tier-1", "named"]);
+
+    let wrong = session.call(
+        "plan",
+        &format!(r#"{{"folder":"{scanned}","include":"{named}"}}"#),
+    );
+    assert!(wrong.get("isError").as_bool());
+    assert!(text_of(&wrong).contains("must be a list of paths"));
+    let not_a_leftover = session.call(
+        "plan",
+        &format!(r#"{{"folder":"{scanned}","include":["{scanned}"]}}"#),
+    );
+    assert!(not_a_leftover.get("isError").as_bool());
+    assert!(text_of(&not_a_leftover).contains("is not a leftover folder"));
+
+    drop(session);
+    assert_eq!(fixture.snapshot(), before, "a plan changed the tree");
+}
+
+#[test]
+fn a_server_limited_to_a_folder_refuses_every_path_outside_it() {
+    let fixture = small_tree("mcp-allow");
+    fixture.file("elsewhere/secret.bin", 5000);
+    let allowed_folder = fixture.path("scanned");
+    let inside = json_path(&fixture.path("scanned/a"));
+    let outside = json_path(&fixture.path("elsewhere"));
+    // `..` is resolved before the check, so it cannot lead out.
+    let escaping = json_path(&fixture.path("scanned/../elsewhere"));
+    let report_inside = json_path(&fixture.path("scanned/saved.json"));
+    let report_outside = json_path(&fixture.path("elsewhere/saved.json"));
+    // Letter case does not matter.
+    let allowed_text = allowed_folder.to_str().unwrap().to_uppercase();
+    let mut session = Session::start_with(&["--allow", &allowed_text]);
+
+    let permitted = session.call("usage", &format!(r#"{{"folder":"{inside}"}}"#));
+    assert!(
+        !permitted.get("isError").as_bool(),
+        "{}",
+        text_of(&permitted)
+    );
+    assert_eq!(
+        parse_json(text_of(&permitted))
+            .get("totals")
+            .get("bytes")
+            .as_u64(),
+        4000
+    );
+
+    let scanned = json_path(&allowed_folder);
+    let refused = [
+        ("usage", format!(r#"{{"folder":"{outside}"}}"#)),
+        ("usage", format!(r#"{{"folder":"{escaping}"}}"#)),
+        ("dev_scan", r#"{"folder":"C:/"}"#.to_string()),
+        ("duplicates", format!(r#"{{"folder":"{outside}"}}"#)),
+        (
+            "plan",
+            format!(r#"{{"folder":"{scanned}","include":["{outside}"]}}"#),
+        ),
+        (
+            "save_report",
+            format!(r#"{{"report":"usage","folder":"{scanned}","file":"{report_outside}"}}"#),
+        ),
+        (
+            "save_report",
+            format!(r#"{{"report":"usage","folder":"{outside}","file":"{report_inside}"}}"#),
+        ),
+        (
+            "diff",
+            format!(r#"{{"older":"{report_outside}","newer":"{report_inside}"}}"#),
+        ),
+        // The user profile of this test run is not inside the folder.
+        ("caches", "{}".to_string()),
+    ];
+    for (tool, arguments) in refused {
+        let result = session.call(tool, &arguments);
+
+        assert!(result.get("isError").as_bool(), "{tool} {arguments}");
+        assert!(
+            text_of(&result).contains("this server is limited to certain folders"),
+            "{tool} {arguments}: {}",
+            text_of(&result)
+        );
+    }
+    // Nothing was written for the refused calls.
+    assert!(!fixture.path("elsewhere/saved.json").exists());
+    assert!(!fixture.path("scanned/saved.json").exists());
+
+    // The list of drives names no folder and stays available.
+    let volumes = session.call("volumes", "{}");
+    assert!(!volumes.get("isError").as_bool());
+}
+
+#[test]
+fn mcp_takes_only_the_allow_option() {
+    let refused: [&[&str]; 3] = [&["mcp", "--json"], &["mcp", "--allow"], &["mcp", "C:/"]];
+
+    for arguments in refused {
+        let run = support::cleandrive(arguments);
+
+        assert_eq!(run.status, Some(2), "arguments: {arguments:?}");
+        assert_eq!(run.stdout, "", "arguments: {arguments:?}");
+    }
 }

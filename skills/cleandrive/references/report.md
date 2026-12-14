@@ -99,6 +99,22 @@ One top-level member per line, one target per line.
 - `state` is `active` when `idle_days` is below `inactive_days`, otherwise `idle`; `unknown` when no file was seen.
 - `version_control` is `.git`, `.svn` or `.hg` when the project folder holds one, `above` when a folder above it does, and `null` otherwise. It does not show that anything is committed or pushed.
 
+## `plan`
+
+| Member | Meaning |
+| --- | --- |
+| `status` | `complete`, or `partial` when something could not be read, a tier 1 leftover could not be identified, or a limit was reached. A partial plan is exact for the items it lists and may list fewer than exist. |
+| `plan_id` | A SHA-256 over what identifies every item. The same id means the same folders in the same state. |
+| `totals` | `items`, `bytes`, `bytes_text`, `files`, `tier1_items`, `named_items`. |
+| `items[]` | `number`, `path`, `kind`, `rule`, `source`, `tier`, `why`, `size`, `size_text`, `files`, `newest_write`, `idle_days`, `manifest`, `description`, `regenerate`, `volume_serial`, `file_id`. Largest first. |
+| `not_planned` | `tier1_targets`, `tier1_bytes`, `tier1_text` (left out by `top`); `tier2_targets`, `tier2_bytes`, `tier2_text` (not named); `unidentified`. |
+| `next`, `caution` | What a plan is for, and what it does not promise. |
+
+- `number` is how a person refers to an item. Never renumber.
+- `source` is `tier-1`, or `named` for a tier 2 leftover the person named with `--include`; its `why` still says what kept it out of tier 1.
+- `newest_write`, `volume_serial` and `file_id` exist so that the same folder can be recognised later. They are not for the table.
+- A plan removes nothing, and nothing in CleanDrive acts on one.
+
 ## `caches`
 
 | Member | Meaning |

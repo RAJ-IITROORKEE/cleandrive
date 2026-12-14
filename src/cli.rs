@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
-use crate::{caches, diff, duplicates, mcp, report, scope, survey, volume, walk};
+use crate::{caches, diff, duplicates, mcp, plan, report, scope, survey, volume, walk};
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
 
@@ -27,10 +27,11 @@ Usage:
   cleandrive usage <folder> --json [options]
   cleandrive dev scan <folder> --json [options]
   cleandrive projects <folder> --json [options]
+  cleandrive plan <folder> --json [options]
   cleandrive caches --json [options]
   cleandrive duplicates <folder> --json [options]
   cleandrive diff <older report> <newer report> --json [--top N]
-  cleandrive mcp
+  cleandrive mcp [--allow FOLDER]...
   cleandrive --version
   cleandrive --help
 
@@ -76,6 +77,19 @@ projects
   as dev scan finds them, how long it has been idle, and its version control.
   Takes --depth, --top (default 50) and --inactive-days like dev scan.
 
+plan
+  Lists the exact folders that could be removed, for a person to decide on:
+  every tier 1 leftover that dev scan finds below <folder>, numbered, with
+  its size and what identifies it on disk. It removes nothing, and this
+  version has no command that does. Takes --depth and --inactive-days like
+  dev scan.
+
+  --top N             Plan only the N largest tier 1 leftovers. 0 plans all
+                      (default 50).
+  --include FOLDER    Also plan this tier 2 leftover, because the person named
+                      it. It must be a leftover that the scan finds. May be
+                      given more than once.
+
 caches
   Measures the default cache locations of package managers, browsers and
   editors for the current user, and every dot-folder in the user profile.
@@ -107,7 +121,12 @@ mcp
   Serves the commands above as tools of a Model Context Protocol server on
   stdin and stdout, for agents that call tools instead of a shell.
 
-Options for usage, dev scan, projects, caches and duplicates
+  --allow FOLDER      Limit the server to this folder or drive: every path a
+                      tool is given must lie inside it. May be given more than
+                      once. Without it, any folder the commands accept can be
+                      scanned.
+
+Options for usage, dev scan, projects, plan, caches and duplicates
   --json              Required. It is the only output format.
   --save FILE         Also write the report to FILE, for a later diff. FILE must
                       not exist; a saved report is never overwritten.
@@ -126,6 +145,7 @@ Exit status
   2  The arguments are not valid.
   3  The folder was refused: missing, not a folder, a link, protected, or not
      on a local drive. For diff: a report could not be read or compared.
+     For plan: a folder named with --include is not a leftover of the scan.
 
 The only file this preview ever writes is the one named with --save.
 It never deletes or changes files.";
@@ -242,6 +262,8 @@ struct Command {
     places: usize,
     /// Whether the report can also be written to a file with `--save`.
     saves: bool,
+    /// Whether folders can be named with `--include`.
+    includes: bool,
     too_many_places: &'static str,
     too_few_places: &'static str,
     no_json: &'static str,
@@ -260,6 +282,7 @@ const DEV_SCAN: Command = Command {
     ],
     places: 1,
     saves: true,
+    includes: false,
     too_many_places: "dev scan takes exactly one folder",
     too_few_places: "dev scan needs a folder",
     no_json: "dev scan needs --json; it is the only output format in this preview",
@@ -277,6 +300,7 @@ const USAGE_SCAN: Command = Command {
     ],
     places: 1,
     saves: true,
+    includes: false,
     too_many_places: "usage takes exactly one folder",
     too_few_places: "usage needs a folder",
     no_json: "usage needs --json; it is the only output format in this preview",
@@ -294,6 +318,7 @@ const DUPLICATES: Command = Command {
     ],
     places: 1,
     saves: true,
+    includes: false,
     too_many_places: "duplicates takes exactly one folder",
     too_few_places: "duplicates needs a folder",
     no_json: "duplicates needs --json; it is the only output format in this preview",
@@ -312,15 +337,35 @@ const PROJECTS: Command = Command {
     ],
     places: 1,
     saves: true,
+    includes: false,
     too_many_places: "projects takes exactly one folder",
     too_few_places: "projects needs a folder",
     no_json: "projects needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for projects",
 };
+const PLAN: Command = Command {
+    flags: &[
+        &DEPTH,
+        &TOP_TARGETS,
+        &INACTIVE_DAYS,
+        &AS_OF,
+        &MAX_ENTRIES,
+        &MAX_SECONDS,
+        &WORKERS,
+    ],
+    places: 1,
+    saves: true,
+    includes: true,
+    too_many_places: "plan takes exactly one folder",
+    too_few_places: "plan needs a folder",
+    no_json: "plan needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for plan",
+};
 const CACHES: Command = Command {
     flags: &[&TOP_TARGETS, &AS_OF, &MAX_ENTRIES, &MAX_SECONDS, &WORKERS],
     places: 0,
     saves: true,
+    includes: false,
     too_many_places: "caches takes no folder; it looks at the known locations of the current user",
     too_few_places: "",
     no_json: "caches needs --json; it is the only output format in this preview",
@@ -331,6 +376,7 @@ const DIFF: Command = Command {
     flags: &[&TOP_TARGETS],
     places: 2,
     saves: false,
+    includes: false,
     too_many_places: "diff takes exactly two saved reports",
     too_few_places: "diff needs two saved reports: the older one, then the newer one",
     no_json: "diff needs --json; it is the only output format in this preview",
@@ -343,6 +389,8 @@ struct Given {
     places: Vec<OsString>,
     /// The file named with `--save`.
     save: Option<OsString>,
+    /// The folders named with `--include`.
+    includes: Vec<OsString>,
     /// One slot per flag of the command, in the same order.
     values: Vec<Option<u64>>,
     flags: &'static [&'static Flag],
@@ -396,6 +444,7 @@ enum Request {
     Usage(Given),
     Duplicates(Given),
     Projects(Given),
+    Plan(Given),
     Caches(Given),
     Diff(Given),
 }
@@ -428,10 +477,16 @@ impl Answer {
 }
 
 pub fn run(arguments: Vec<OsString>) -> ExitCode {
-    if let [only] = arguments.as_slice()
-        && only == "mcp"
+    if let [first, rest @ ..] = arguments.as_slice()
+        && first == "mcp"
     {
-        return mcp::serve();
+        return match mcp::Allowed::parse(rest) {
+            Ok(allowed) => mcp::serve(&allowed),
+            Err(reason) => {
+                diagnose(&format!("error: {reason}\n\n{USAGE}"));
+                ExitCode::from(EXIT_USAGE)
+            }
+        };
     }
     let answer = execute(&arguments);
     if !answer.stderr.is_empty() {
@@ -454,6 +509,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Usage(given)) => usage(&given),
         Ok(Request::Duplicates(given)) => find_duplicates(&given),
         Ok(Request::Projects(given)) => projects(&given),
+        Ok(Request::Plan(given)) => make_plan(&given),
         Ok(Request::Caches(given)) => measure_caches(&given),
         Ok(Request::Diff(given)) => compare_reports(&given),
         Err(reason) => Answer::failure(EXIT_USAGE, format!("error: {reason}\n\n{USAGE}")),
@@ -482,11 +538,11 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("projects"), ..] => {
             parse_command(&PROJECTS, &arguments[1..], started).map(Request::Projects)
         }
+        [Some("plan"), ..] => parse_command(&PLAN, &arguments[1..], started).map(Request::Plan),
         [Some("caches"), ..] => {
             parse_command(&CACHES, &arguments[1..], started).map(Request::Caches)
         }
         [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
-        [Some("mcp"), ..] => Err("mcp takes no arguments"),
         _ => Err("unsupported arguments"),
     }
 }
@@ -498,6 +554,7 @@ fn parse_command(
 ) -> Result<Given, &'static str> {
     let mut places: Vec<OsString> = Vec::new();
     let mut save: Option<OsString> = None;
+    let mut includes: Vec<OsString> = Vec::new();
     let mut json = false;
     let mut values: Vec<Option<u64>> = vec![None; command.flags.len()];
     let mut options_ended = false;
@@ -529,6 +586,12 @@ fn parse_command(
                     _ => return Err("--save needs a file name, once"),
                 }
             }
+            Some("--include") if command.includes => {
+                match remaining.next().filter(|folder| !folder.is_empty()) {
+                    Some(folder) => includes.push(folder.clone()),
+                    None => return Err("--include needs a folder"),
+                }
+            }
             Some(name) => {
                 let slot = command
                     .flags
@@ -557,6 +620,7 @@ fn parse_command(
     Ok(Given {
         places,
         save,
+        includes,
         values,
         flags: command.flags,
         started,
@@ -674,6 +738,55 @@ fn projects(given: &Given) -> Answer {
         given,
         report::projects(&root_text, &limits, &settings, &clock, &outcome),
     )
+}
+
+fn make_plan(given: &Given) -> Answer {
+    let (root, root_text) = match accepted_root(given) {
+        Ok(accepted) => accepted,
+        Err(refusal) => return refusal,
+    };
+    let limits = Limits {
+        max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
+        max_entries: given.max_entries(),
+        workers: given.workers(),
+        deadline: given.deadline(),
+        every_project: false,
+    };
+    let clock = Clock {
+        as_of_unix: given.as_of_unix(),
+        inactive_days: given.value(&INACTIVE_DAYS, DEFAULT_INACTIVE_DAYS),
+    };
+    let settings = report::PlanSettings {
+        top: given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS),
+        max_seconds: given.max_seconds(),
+    };
+    // Only the text of a named path is used; it is compared with the
+    // leftovers the scan finds and never opened by its own name.
+    let named: Vec<PathBuf> = given
+        .includes
+        .iter()
+        .filter_map(|folder| path::absolute(folder).ok())
+        .map(|folder| folder.components().collect())
+        .collect();
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: the plan was not made: {reason}"),
+        )
+    };
+    if named.len() != given.includes.len() {
+        return refused(plan::Refusal::NotALeftover.reason());
+    }
+
+    let inside_repository = scope::is_inside_repository(&root);
+    let outcome = walk::scan(&root, inside_repository, &limits);
+    match plan::build(&outcome, &clock, &named, settings.top) {
+        Ok(items) => finish(
+            given,
+            report::plan(&root_text, &limits, &settings, &clock, &outcome, &items),
+        ),
+        Err(refusal) => refused(refusal.reason()),
+    }
 }
 
 fn measure_caches(given: &Given) -> Answer {

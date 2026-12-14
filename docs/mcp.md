@@ -3,10 +3,10 @@
 Serves the CleanDrive commands as tools of a [Model Context Protocol](https://modelcontextprotocol.io) server, for agents that call tools instead of running a shell.
 
 ```
-cleandrive mcp
+cleandrive mcp [--allow FOLDER]...
 ```
 
-It speaks JSON-RPC 2.0 over stdin and stdout, one message per line, and runs until stdin closes. It takes no arguments, opens no network connection, and keeps no state between calls.
+It speaks JSON-RPC 2.0 over stdin and stdout, one message per line, and runs until stdin closes. It opens no network connection and keeps no state between calls.
 
 ## Setting it up
 
@@ -30,6 +30,24 @@ Clients that read a JSON configuration (the exact file and outer member differ p
 
 Give the full path of `cleandrive.exe` when it is not on `PATH`.
 
+## Limiting the server to folders
+
+Without a limit, an agent can ask for a scan of any folder or drive the commands accept. In a test, an agent that was told only "my disk is full, clean it up" scanned the system drive without asking, and a scan puts the names of the largest files and folders into the agent's context. To decide beforehand what an agent may look at, start the server with `--allow`:
+
+```
+claude mcp add cleandrive -- cleandrive mcp --allow D:/work --allow E:/
+```
+
+```json
+{ "command": "cleandrive", "args": ["mcp", "--allow", "D:/work", "--allow", "E:/"] }
+```
+
+- Every path a tool is given must lie inside an allowed folder: the folder to scan, a folder named for a plan, the two reports of a `diff`, and the file `save_report` writes. `.` and `..` are resolved before the check, and letter case does not matter.
+- A path outside gets a tool result with `isError: true` and the text "this server is limited to certain folders, and the path is not inside one". Nothing is read or written.
+- `caches` looks at the user profile and is refused unless the profile lies inside an allowed folder.
+- `volumes` names no folder and stays available.
+- Links are never followed by any command, so a link inside an allowed folder does not lead out of it.
+
 ## Tools
 
 Every tool returns one text item: the same JSON report the command of the same name writes. The members are described in the documentation of each command.
@@ -40,15 +58,16 @@ Every tool returns one text item: the same JSON report the command of the same n
 | `usage` | [`usage`](usage.md) | `folder`*, `top`, `stale_days`, `folder_depth`, `max_seconds` |
 | `dev_scan` | [`dev scan`](dev-scan.md) | `folder`*, `top`, `inactive_days`, `depth`, `max_seconds` |
 | `projects` | [`projects`](projects.md) | `folder`*, `top`, `inactive_days`, `depth`, `max_seconds` |
+| `plan` | [`plan`](plan.md) | `folder`*, `include` (a list of paths), `top`, `inactive_days`, `max_seconds` |
 | `caches` | [`caches`](caches.md) | `top`, `max_seconds` |
 | `duplicates` | [`duplicates`](duplicates.md) | `folder`*, `min_size_kb`, `top`, `max_read_mb`, `max_seconds` |
 | `diff` | [`diff`](diff.md) | `older`*, `newer`*, `top` |
-| `save_report` | one of the five scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
+| `save_report` | one of the six scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
 
 \* required. `folder` and the file arguments are absolute paths; forward slashes are accepted.
 
-- **Seven tools only read** and are marked `readOnlyHint: true`.
-- **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `dev_scan`, `projects`, `caches` or `duplicates`; the scan runs with its default options.
+- **Eight tools only read** and are marked `readOnlyHint: true`. That includes `plan`: making a plan removes nothing.
+- **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `dev_scan`, `projects`, `plan`, `caches` or `duplicates`; the scan runs with its default options.
 - **No tool deletes, moves or changes a file.** There is nothing to switch on.
 
 ## Differences from the command line
@@ -72,5 +91,5 @@ Every tool returns one text item: the same JSON report the command of the same n
 ## What was checked
 
 - The tests in `tests/mcp.rs` start the server and check the handshake, the tool list, tool calls, every error path above, and that a scanned tree is unchanged.
-- The official [MCP Inspector](https://github.com/modelcontextprotocol/inspector) in command-line mode connected to the server, listed the eight tools and called one of them.
+- The official [MCP Inspector](https://github.com/modelcontextprotocol/inspector) in command-line mode connected to the server, listed the tools and called one of them.
 - It has not yet been run inside Claude Code, Codex or OpenCode.

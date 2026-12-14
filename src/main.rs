@@ -21,6 +21,8 @@
 //! - `category`: which kind of file an extension stands for.
 //! - `duplicates`: which files hold the same bytes.
 //! - `sha256`: the digest that proves two files are the same.
+//! - `plan`: which leftovers go into a removal plan. Making a plan removes
+//!   nothing.
 //! - `report`: the JSON documents.
 //! - `json`: reading JSON, for saved reports and for MCP requests.
 //! - `diff`: what changed between two saved reports.
@@ -41,6 +43,7 @@ mod entry;
 mod json;
 mod manifest;
 mod mcp;
+mod plan;
 mod report;
 mod rules;
 mod scope;

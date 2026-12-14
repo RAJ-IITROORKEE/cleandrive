@@ -5,7 +5,7 @@
 ![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Status: early preview](https://img.shields.io/badge/status-early%20preview-orange)
-![Version 0.6.0](https://img.shields.io/badge/version-0.6.0-lightgrey)
+![Version 0.7.0](https://img.shields.io/badge/version-0.7.0-lightgrey)
 
 > **Early preview, unfinished.** Windows only. The executable is a pre-release without a code-signing certificate or an installer. Commands and the report format will still change. See [Status](#status).
 
@@ -25,6 +25,7 @@ CleanDrive answers these questions, and stops there:
 | What do package managers, browsers, editors and coding agents keep in my user profile? | `cleandrive caches` |
 | Which files exist more than once? | `cleandrive duplicates` |
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
+| Exactly which folders could go, for me to decide on? | `cleandrive plan` |
 
 It reports. It does not decide, and it has no command that deletes, moves or changes a file.
 
@@ -53,13 +54,15 @@ The full report also has a drive table, a scan summary, totals by kind of folder
 
 Requirements: Windows 10 or 11, x64.
 
-**Download.** Take `cleandrive-<version>-windows-x64.exe` from the [latest release](https://github.com/RAJ-IITROORKEE/cleandrive/releases), rename it to `cleandrive.exe`, and put it in a folder on your `PATH`. It is one file of about 540 KiB with no runtime to install. Check it against `SHA256SUMS.txt` from the same release:
+**Download.** Take `cleandrive-<version>-windows-x64.exe` from the [latest release](https://github.com/RAJ-IITROORKEE/cleandrive/releases), rename it to `cleandrive.exe`, and put it in a folder on your `PATH`. It is one file of well under 1 MiB with no runtime to install. Check it against `SHA256SUMS.txt` from the same release, using the name of the file you downloaded:
 
 ```powershell
-Get-FileHash .\cleandrive-v0.6.0-windows-x64.exe -Algorithm SHA256
+Get-FileHash .\cleandrive-v0.7.0-windows-x64.exe -Algorithm SHA256
 ```
 
-The executable is not code-signed, so Windows SmartScreen may warn the first time it runs. The 0.6.0 executable was built on the author's machine from the tagged commit. A [release workflow](.github/workflows/release.yml) that builds it on GitHub instead is in the repository, but GitHub Actions is not running for this repository yet.
+A release can be older than the source in this repository; the release page says which version it is.
+
+The executable is not code-signed, so Windows SmartScreen may warn the first time it runs. Release executables are built on the author's machine from the tagged commit. A [release workflow](.github/workflows/release.yml) that builds it on GitHub instead is in the repository, but GitHub Actions is not running for this repository yet.
 
 **Or build it.** With [Rust](https://rustup.rs) 1.88 or newer, the MSVC toolchain and the Visual Studio C++ build tools:
 
@@ -78,6 +81,7 @@ cleandrive volumes --json                         # how full is each drive
 cleandrive usage D:/ --json                       # largest folders and files, stale files, kinds of file
 cleandrive dev scan "C:/work/projects" --json     # development leftovers in one folder
 cleandrive projects "C:/work/projects" --json     # one row per project
+cleandrive plan "C:/work/projects" --json         # numbered list of what could go; removes nothing
 cleandrive caches --json                          # tool caches and tool folders in your user profile
 cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 cleandrive usage D:/ --json --max-seconds 90      # stop after 90 seconds with what was seen
@@ -145,6 +149,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 
 **`--save` and `diff`** show growth. Any scan can also write its report to a new file, and `diff` compares two saved reports of the same folder: what grew, shrank, appeared and disappeared, largest movement first. A saved report is never overwritten. See [docs/diff.md](docs/diff.md).
 
+**`plan`** is the step before any removal, and the last step this version has. It lists every tier 1 leftover as a numbered item, with its size and what identifies the folder on disk, plus any tier 2 leftover you name yourself with `--include`. It removes nothing: there is no command that acts on a plan. See [docs/plan.md](docs/plan.md).
+
 **`--max-seconds`** bounds every scan in time. A scan that is still running when an agent's tool call times out is lost; with a time budget it stops by itself and reports what it saw, marked `partial`.
 
 Stale and idle mean that nothing was written, not that something is unneeded: a film or a reference document is written once and read for years.
@@ -153,10 +159,10 @@ Stale and idle mean that nothing was written, not that something is unneeded: a 
 
 There are two ways in, and they work together.
 
-**As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `usage`, `dev_scan`, `projects`, `caches`, `duplicates` and `diff` as tools and needs no shell. Seven tools only read; the eighth, `save_report`, writes one new report file. A scan that is given no time budget gets 50 seconds. See [docs/mcp.md](docs/mcp.md).
+**As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `usage`, `dev_scan`, `projects`, `plan`, `caches`, `duplicates` and `diff` as tools and needs no shell. Eight tools only read; the ninth, `save_report`, writes one new report file. A scan that is given no time budget gets 50 seconds. With `--allow`, the server only accepts paths inside the folders you name, whatever the agent asks for. See [docs/mcp.md](docs/mcp.md).
 
 ```powershell
-claude mcp add cleandrive -- cleandrive mcp
+claude mcp add cleandrive -- cleandrive mcp --allow D:/work
 ```
 
 **As a skill.** [skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) for Claude Code, Codex, OpenCode and other agents that load skills. It tells the agent which command answers which question and how to present the result. It needs the `cleandrive` executable on `PATH`, or the MCP tools above.
@@ -169,15 +175,17 @@ The skill makes every agent:
 
 - run only `cleandrive`, and never delete, move or clean anything;
 - pick the command that fits the question, and ask before running `duplicates`, which reads file contents;
+- scan only a folder or drive the user named, and ask when they named none;
 - give every scan a time budget below its own tool-call limit;
 - answer in one fixed format per command, with the same sections and columns every time;
 - copy sizes from the report and never calculate them;
 - give every row a suggestion that starts with a fixed label: **Remove candidate** (tier 1 leftovers only), **Re-scan**, **Keep**, **Archive candidate**, **Leave alone**, **Look closer**, **Clear with its tool**, **Review**;
 - show the command that clears a cache and never run it;
+- delete nothing by any means, even when told to, and write out no delete command; a removal plan is shown and the user is asked which items they approve;
 - never name a duplicate to remove, and never call a stale file, a cache or a tool folder unneeded;
 - say so when a scan was partial, and name the folders it could not read.
 
-Neither the skill nor the MCP server has been run end to end inside a coding agent yet; see [Status](#status).
+Both were run in Claude Code on generated folders. The first runs found two faults in the skill: the agent tried to delete when it was told to, and it scanned a drive nobody had named. Both were corrected and tested again; the account is in the [field test](docs/field-test-2026-12-13.md#fourth-round-a-real-agent-2026-12-14).
 
 ## Safety
 
@@ -189,12 +197,13 @@ Neither the skill nor the MCP server has been run end to end inside a coding age
 - **Cloud placeholders are left alone.** Files that are not stored on the local disk are counted and neither opened nor sized.
 - **Version control is protected.** `dev scan` never enters `.git`, `.svn` or `.hg`.
 - **Honest about gaps.** If a folder cannot be read or a limit of entries or time is reached, the report says `partial`, counts what was missed and names up to ten of the folders.
-- **The MCP server is the same code.** It opens no network connection, keeps no state, and has no tool that deletes.
+- **The MCP server is the same code.** It opens no network connection, keeps no state, and has no tool that deletes. `--allow` limits it to the folders you name.
+- **A skill is instructions, not a lock.** The skill tells an agent never to delete and to scan only what you named, and in a test an agent followed the corrected wording. An agent that has a shell can still do what it decides to do. What holds regardless is what the tool itself cannot do: it has no command that removes anything, and a limited MCP server refuses paths outside its folders.
 - **Refuses unclear scan roots.** Network and optical drives, device paths, and any folder that is a link or lies below one are refused.
 
 ## Status
 
-Version 0.6.0. Tested with 111 automated tests on generated folder trees, and run on three real drives.
+Version 0.7.0. Tested with 124 automated tests on generated folder trees, run on three real drives, and run in one real coding agent.
 
 | Area | State |
 | --- | --- |
@@ -202,15 +211,15 @@ Version 0.6.0. Tested with 111 automated tests on generated folder trees, and ru
 | Development leftovers in a folder or on a whole drive (`dev scan`) | Done. Run on three real NTFS drives on one machine; see the [field test](docs/field-test-2026-12-13.md) |
 | Evidence-based tiers | Done, second version. The first was wrong on a system drive, and the field test caught it |
 | Fixed report format for agents | Done in the skill, with a worked example |
-| The skill run by a real agent | Not yet. A test with only the scan commands allowed is prepared but has not been completed |
+| The skill and the MCP server run by a real agent | Done in Claude Code, on generated folders: eight runs, two faults found in the skill and corrected. Codex and OpenCode are untested |
 | Largest folders and files, stale files, kinds of file (`usage`) | Done. Totals, folder sizes and the largest files matched a separate walk of a whole real drive |
 | Exact duplicate files (`duplicates`) | Done. Matched a separate finder on a real 13 GB folder, group for group |
 | A time budget for long scans (`--max-seconds`) | Done. A system-drive scan cut off at 10 s returned a usable partial report |
 | One row per project (`projects`) | Done. Its totals equal those of `dev scan` on a whole real drive |
 | Saved reports and what grew between them (`--save`, `diff`) | Done |
-| The commands as MCP tools (`mcp`) | Done. Checked with the official MCP Inspector; not yet used from inside a coding agent |
+| The commands as MCP tools (`mcp`) | Done. Checked with the official MCP Inspector and used from Claude Code. `--allow` limits the server to the folders you name |
 | Known cache locations and tool folders (`caches`) | Done for 36 default locations and every dot-folder in the user profile. Paths of tools that were not installed on the test machine are unverified |
-| An exact, read-only cleanup plan the user can review | Not started. It is the step before any removal |
+| An exact, read-only removal plan the user can review (`plan`) | Done. Numbered items with size and on-disk identity; removes nothing |
 | Releases | A pre-release executable with its SHA-256, built on the author's machine from the tag. Not code-signed; no installer and no `PATH` entry |
 | Automatic checks on every push | Prepared, not running. The CI and release workflows are in the repository and are started by hand until GitHub Actions is available for it |
 | macOS and Linux | Not started. The Rust code compiles on Windows only |
@@ -265,10 +274,11 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/usage.md](docs/usage.md) | `usage`: options, what is measured, file categories, every report field |
 | [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
 | [docs/projects.md](docs/projects.md) | `projects`: what a project is, every report field |
+| [docs/plan.md](docs/plan.md) | `plan`: what gets into a plan, what an item records, and the step that does not exist yet |
 | [docs/caches.md](docs/caches.md) | `caches`: the known locations, tool folders, every report field |
 | [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |
-| [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the eight tools, protocol details |
+| [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the nine tools, limiting it to folders, protocol details |
 | [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The runs on real drives: numbers, checks, and what they found wrong |
 | [docs/research.md](docs/research.md) | Design research: prior tools, Windows scanning, agent safety |
 | [skills/cleandrive/](skills/cleandrive/) | The Agent Skill, its report formats and worked examples |

@@ -1,6 +1,6 @@
 # The reports an agent must produce
 
-Complete examples of the formats required by [SKILL.md](../SKILL.md): first a leftovers report, then a [usage report](#usage-report-example), a [duplicates report](#duplicates-report-example), a [projects report](#projects-report-example), a [caches report](#caches-report-example) and a [changes report](#changes-report-example).
+Complete examples of the formats required by [SKILL.md](../SKILL.md): first a leftovers report, then a [usage report](#usage-report-example), a [duplicates report](#duplicates-report-example), a [projects report](#projects-report-example), a [removal plan](#removal-plan-example), a [caches report](#caches-report-example) and a [changes report](#changes-report-example).
 
 The leftovers report is first. It was produced from a real run of `cleandrive volumes --json` and `cleandrive dev scan <folder> --json` on a small generated tree; only the drive table and the folder name were replaced with made-up ones.
 
@@ -297,6 +297,58 @@ Read-only scan. Nothing was deleted or changed.
 - Nothing was deleted or changed. A repository being there does not show that the work is committed or pushed.
 
 Shall I run `dev scan` on `ml-notebooks` or `old-shop` to list their tier 1 leftovers?
+
+---
+
+# Removal plan example
+
+Produced from a real run of `cleandrive plan <folder> --json` on the generated tree of the first example, after the user asked to free space in that folder.
+
+Things to notice:
+
+- The `#` column is the item's own number from the plan.
+- There is no Suggestion column and no label: a plan is a list to decide on.
+- The reply removes nothing, offers no delete command, and ends by asking which numbers the user approves.
+
+# Removal plan for `C:\work\projects`
+
+## 1. Plan summary
+
+| Item | Value |
+| --- | --- |
+| Scanned | `C:\work\projects` |
+| Status | complete |
+| Plan id | `e3f2284d3835` |
+| Items | 4, 20.8 MB |
+| Of which you named | 0 |
+| Removed | Nothing. This version of CleanDrive cannot remove anything |
+
+## 2. Items
+
+| # | Folder | Size | Files | What it is | Idle | Why it is in the plan | Comes back with |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `ml-notebooks\.venv` | 11.5 MB | 1 | Python virtualenv | 340 days | tier 1: manifest `requirements.txt`, under version control, idle | `python -m venv .venv && pip install -r requirements.txt` |
+| 2 | `old-shop\node_modules` | 8.4 MB | 2 | Node.js dependencies | 212 days | tier 1: manifest `package.json`, under version control, idle | `npm/pnpm/yarn install` |
+| 3 | `old-shop\dist` | 900.0 KB | 1 | Compiler/bundler output | 212 days | tier 1: manifest `package.json`, under version control, idle | `build command` |
+| 4 | `ml-notebooks\__pycache__` | 40.0 KB | 1 | Python bytecode cache | 340 days | tier 1: cache, under version control, idle | `auto on next run` |
+
+## 3. Not in the plan
+
+| Item | Count | Note |
+| --- | --- | --- |
+| Tier 1 leftovers left out | 0 | 0 B; rerun with `--top 0` to plan all |
+| Tier 2 leftovers | 5 | 27.1 MB; one gets into a plan only when you name it |
+| Leftovers that could not be identified | 0 | |
+| Folders that could not be read | 0 | |
+
+## 4. What happens next
+
+- Nothing was removed. This version of CleanDrive has no command that removes, and I will not remove anything myself.
+- Tier 1 is a review priority, not proof. The sizes are logical sizes, and the plan describes the folders as they were when it was made.
+- If you want a folder gone now, you can remove it yourself in File Explorer, which sends it to the Recycle Bin.
+- I can save this plan to a file you choose, outside the scanned folder.
+
+Which item numbers (1 to 4) do you approve, and should any tier 2 folder be added by name?
 
 ---
 
