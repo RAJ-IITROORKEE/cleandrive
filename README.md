@@ -5,7 +5,7 @@
 ![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Status: early preview](https://img.shields.io/badge/status-early%20preview-orange)
-![Version 0.7.0](https://img.shields.io/badge/version-0.7.0-lightgrey)
+![Version 0.8.0](https://img.shields.io/badge/version-0.8.0-lightgrey)
 
 > **Early preview, unfinished.** Windows only. The executable is a pre-release without a code-signing certificate or an installer. Commands and the report format will still change. See [Status](#status).
 
@@ -62,10 +62,10 @@ The full report also has a drive table, a scan summary, totals by kind of folder
 
 Requirements: Windows 10 or 11, x64.
 
-**Download.** Take `cleandrive-<version>-windows-x64.exe` from the [latest release](https://github.com/RAJ-IITROORKEE/cleandrive/releases), rename it to `cleandrive.exe`, and put it in a folder on your `PATH`. It is one file of well under 1 MiB with no runtime to install. Check it against `SHA256SUMS.txt` from the same release, using the name of the file you downloaded:
+**Download.** Take `cleandrive-<version>-windows-x64.exe` from the [latest release](https://github.com/RAJ-IITROORKEE/cleandrive/releases), rename it to `cleandrive.exe`, and put it in a folder on your `PATH`. It is one file of about 1.1 MB with no runtime to install. Check it against `SHA256SUMS.txt` from the same release, using the name of the file you downloaded:
 
 ```powershell
-Get-FileHash .\cleandrive-v0.7.0-windows-x64.exe -Algorithm SHA256
+Get-FileHash .\cleandrive-v0.8.0-windows-x64.exe -Algorithm SHA256
 ```
 
 A release can be older than the source in this repository; the release page says which version it is.
@@ -196,7 +196,7 @@ Stale and idle mean that nothing was written, not that something is unneeded: a 
 
 There are two ways in, and they work together.
 
-**As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `usage`, `dev_scan`, `projects`, `plan`, `caches`, `duplicates` and `diff` as tools and needs no shell. Eight tools only read; the ninth, `save_report`, writes one new report file. A scan that is given no time budget gets 50 seconds. With `--allow`, the server only accepts paths inside the folders you name, whatever the agent asks for. See [docs/mcp.md](docs/mcp.md).
+**As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `diff`, `trend`, `guard` and `policy` as tools that only read, and needs no shell; `save_report` writes one new report file and `snapshot` adds files to CleanDrive's history folder. `apply` and `restore` exist only on a server started with `--allow-removal`. A scan that is given no time budget gets 50 seconds. With `--allow`, the server only accepts paths inside the folders you name, whatever the agent asks for. See [docs/mcp.md](docs/mcp.md).
 
 ```powershell
 claude mcp add cleandrive -- cleandrive mcp --allow D:/work
@@ -227,7 +227,8 @@ Both were run in Claude Code on generated folders. The first runs found two faul
 ## Safety
 
 - **Nothing is ever deleted.** Only `apply` and `restore` change anything, only with `--confirm`, only for plan items you approved, and only by moving folders into the Recycle Bin or a holding folder and back. Everything else only reads.
-- **One thing is written, and only when asked.** `--save FILE` writes the report to a new file. It refuses to replace an existing one.
+- **Little is written, and only when asked.** `--save FILE` writes the report to a new file, `snapshot` adds new files to its history folder, and `schedule --confirm` creates one scheduled task that runs `snapshot`; none of them replaces an existing file, and `schedule --remove` removes only a task that runs `cleandrive snapshot`.
+- **A policy can only make it more careful.** A `.cleandrive.toml` keeps folders out of tier 1, plans and `apply`, or out of the scans; nothing in it can make a folder a removal candidate, and a file that cannot be read stops the scan instead of being skipped.
 - **Windows, installed software and tool folders are never judged.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped by `dev scan` and `projects` and left out by `duplicates`. `usage` measures them, marks them `protected`, and never lists their files as stale. `caches` measures the cache and tool folders among them and says who owns each.
 - **Only `duplicates` opens files, and only to read them.** The other commands work from folder listings alone.
 - **Links are never followed.** Symbolic links, junctions and other reparse points are counted and skipped.
@@ -240,7 +241,7 @@ Both were run in Claude Code on generated folders. The first runs found two faul
 
 ## Status
 
-Version 0.7.0. Tested with 124 automated tests on generated folder trees, run on three real drives, and run in one real coding agent.
+Version 0.8.0. Tested with 192 automated tests on generated folder trees, run on three real drives, and run in one real coding agent.
 
 | Area | State |
 | --- | --- |
@@ -261,6 +262,14 @@ Version 0.7.0. Tested with 124 automated tests on generated folder trees, run on
 | Automatic checks on every push | Prepared, not running. The CI and release workflows are in the repository and are started by hand until GitHub Actions is available for it |
 | macOS and Linux | Not started. The Rust code compiles on Windows only |
 | Moving approved items out of the way (`apply`, `restore`) | Done. Recycle Bin or holding folder, re-check against the plan, in-use check, log, restore. Tested on generated folders only. Permanent deletion is deliberately absent |
+| Uncommitted, unpushed and stashed work in every repository (`repos`) | Done. Read from `.git` without Git; matched `git status` on 101 of 105 real repositories, the rest explained |
+| What coding agents keep (`agents`) | Done for 14 agents. On the first machine: 11 agents, 66.9 GB, 31 worktrees |
+| WSL and Docker disks (`virtual`) | Done. Docker's own numbers need the engine running |
+| Old toolchain, runtime and extension versions (`toolchains`) | Done for 19 families |
+| Free space over time (`snapshot`, `trend`, `schedule`) | Done. A scheduled snapshot ran from Task Scheduler without a window |
+| A free-space guard for agent hooks (`guard`) | Done. Blocked a shell command in a real Claude Code session; Codex hooks follow the same rules but were not run |
+| Policy files (`.cleandrive.toml`, `policy`) | Done: keep, ignore, idle and stale periods, size budgets |
+| What Windows keeps (`windows`) | Done, unelevated: what needs administrator rights is marked unknown |
 
 ## Measurements so far
 

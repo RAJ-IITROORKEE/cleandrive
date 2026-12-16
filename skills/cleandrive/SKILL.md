@@ -1,11 +1,11 @@
 ---
 name: cleandrive
-description: "Find what is filling a Windows disk, read-only: how full each drive is, the largest folders and files, large files nobody has written for months, development leftovers (dependency folders, build output, caches) with an evidence-based review tier, a row per project, the caches of package managers, browsers and coding agents, exact duplicate files, and what grew since an earlier scan, and can write a numbered removal plan for the user to decide on. Uses the cleandrive CLI or its MCP tools and presents every result as a fixed, tabular report with a suggestion for every row. Use when the user says the disk is full, asks what a folder, drive or user profile is wasting space on, or asks for old, stale or duplicate files. Early preview: it reports candidates for review and never deletes anything."
+description: "Find what is filling a Windows disk, read-only: how full each drive is, the largest folders and files, large files nobody has written for months, development leftovers (dependency folders, build output, caches) with an evidence-based review tier, a row per project, the caches of package managers, browsers and coding agents, exact duplicate files, what Windows itself keeps, how fast a drive fills and what grew since an earlier scan, and can write a numbered removal plan for the user to decide on. Uses the cleandrive CLI or its MCP tools and presents every result as a fixed, tabular report with a suggestion for every row. Use when the user says the disk is full, asks what a folder, drive or user profile is wasting space on, or asks for old, stale or duplicate files. Early preview: it reports candidates for review and never deletes anything."
 license: GPL-3.0-only
 compatibility: "Windows 10 or 11. Needs the cleandrive executable on PATH (built from source, see https://github.com/RAJ-IITROORKEE/cleandrive) and a local shell. Not for macOS or Linux yet."
 metadata:
   author: rajra
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # CleanDrive (early preview)
