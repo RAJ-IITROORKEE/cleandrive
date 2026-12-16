@@ -55,6 +55,7 @@ mod diff;
 mod duplicates;
 mod entry;
 mod gitobject;
+mod history;
 mod json;
 mod manifest;
 mod mcp;

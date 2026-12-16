@@ -16,8 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, caches, diff, duplicates, mcp, plan, removal, report, repos, scope, survey, toolchains,
-    virtualdisks, volume, walk,
+    agents, caches, diff, duplicates, history, mcp, plan, removal, report, repos, scope, survey,
+    toolchains, virtualdisks, volume, walk,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -40,6 +40,9 @@ Usage:
   cleandrive diff <older report> <newer report> --json [--top N]
   cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
   cleandrive restore --entry N --json [--confirm] [--log FILE]
+  cleandrive snapshot --json [--folder FOLDER]... [--history FOLDER] [--max-seconds N]
+  cleandrive trend --json [--history FOLDER] [--days N] [--top N]
+  cleandrive schedule --json [options]
   cleandrive mcp [--allow FOLDER]... [--allow-removal]
   cleandrive --version
   cleandrive --help
@@ -172,6 +175,43 @@ restore
   Puts back a folder that apply moved, by the number of its log entry.
   Without --confirm it only says whether it can.
 
+snapshot
+  Records the free space of every fixed drive, and a usage report of each
+  folder named with --folder, as new files in the history folder, for trend.
+  An existing file is never replaced.
+
+  --folder FOLDER     Also record where the space in this folder or drive is.
+                      May be given up to 16 times.
+  --history FOLDER    Write to this folder instead of
+                      %LOCALAPPDATA%\\CleanDrive\\history.
+  --as-of SECONDS     Record this moment instead of now.
+  --max-seconds N     Time budget for all the usage reports together.
+
+trend
+  Reads the history folder and says, for each drive, how fast its free space
+  falls and in how many days it would run low and run out at that rate; and
+  for each followed folder, what grew between its oldest and newest report.
+
+  --history FOLDER    Read this folder instead of the default one.
+  --days N            Use only snapshots from the N days before the newest one,
+                      1 to 36500 (default 90).
+  --top N             Folder changes listed per followed folder, 0 for all
+                      (default 10).
+
+schedule
+  Creates a Windows scheduled task that runs snapshot, as the current user,
+  without elevation. Without --confirm it only says what it would create.
+
+  --every day|week    How often (default day).
+  --day MON..SUN      The day of a weekly task (default SUN).
+  --at HH:MM          The time of day, 24-hour (default 12:00).
+  --folder FOLDER     A folder for each snapshot to follow. May be repeated.
+  --history FOLDER    The history folder the task writes to.
+  --name NAME         The task's name (default \"CleanDrive Snapshot\").
+  --remove            Remove the task instead. Only a task that runs
+                      cleandrive snapshot is removed.
+  --confirm           Really create or remove it.
+
 mcp
   Serves the commands above as tools of a Model Context Protocol server on
   stdin and stdout, for agents that call tools instead of a shell.
@@ -204,9 +244,11 @@ Exit status
      on a local drive. For diff: a report could not be read or compared.
      For plan: a folder named with --include is not a leftover of the scan.
 
-Apart from a report named with --save, only apply and restore change
-anything, and only with --confirm: they move folders into the Recycle Bin or
-a holding folder and back, and append to their log. Nothing is ever deleted.";
+Apart from a report named with --save and the files snapshot adds to its
+history folder, only apply, restore and schedule change anything, and only
+with --confirm: apply and restore move folders into the Recycle Bin or a
+holding folder and back, and append to their log; schedule creates or
+removes its own scheduled task. Nothing is ever deleted.";
 
 const EXIT_OK: u8 = 0;
 const EXIT_OUTPUT_FAILED: u8 = 1;
@@ -558,6 +600,9 @@ enum Request {
     Diff(Given),
     Apply(ApplyArguments),
     Restore(RestoreArguments),
+    Snapshot(SnapshotArguments),
+    Trend(TrendArguments),
+    Schedule(ScheduleArguments),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -575,6 +620,30 @@ struct RestoreArguments {
     entry: u64,
     confirm: bool,
     log: Option<OsString>,
+}
+
+struct SnapshotArguments {
+    folders: Vec<OsString>,
+    history: Option<OsString>,
+    as_of: Option<u64>,
+    max_seconds: Option<u64>,
+}
+
+struct TrendArguments {
+    history: Option<OsString>,
+    days: u64,
+    top: u64,
+}
+
+struct ScheduleArguments {
+    every: history::Every,
+    day: String,
+    at: String,
+    folders: Vec<OsString>,
+    history: Option<OsString>,
+    name: String,
+    remove: bool,
+    confirm: bool,
 }
 
 /// What one command produced.
@@ -646,6 +715,9 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Diff(given)) => compare_reports(&given),
         Ok(Request::Apply(arguments)) => apply(&arguments),
         Ok(Request::Restore(arguments)) => restore(&arguments),
+        Ok(Request::Snapshot(arguments)) => snapshot(&arguments, started),
+        Ok(Request::Trend(arguments)) => trend(&arguments),
+        Ok(Request::Schedule(arguments)) => schedule(&arguments),
         Err(reason) => Answer::failure(EXIT_USAGE, format!("error: {reason}\n\n{USAGE}")),
     }
 }
@@ -689,6 +761,9 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
         [Some("apply"), ..] => parse_apply(&arguments[1..]).map(Request::Apply),
         [Some("restore"), ..] => parse_restore(&arguments[1..]).map(Request::Restore),
+        [Some("snapshot"), ..] => parse_snapshot(&arguments[1..]).map(Request::Snapshot),
+        [Some("trend"), ..] => parse_trend(&arguments[1..]).map(Request::Trend),
+        [Some("schedule"), ..] => parse_schedule(&arguments[1..]).map(Request::Schedule),
         _ => Err("unsupported arguments"),
     }
 }
@@ -921,6 +996,218 @@ fn parse_restore(arguments: &[OsString]) -> Result<RestoreArguments, &'static st
         confirm,
         log,
     })
+}
+
+/// Up to this many folders are followed by one snapshot.
+const MAX_SNAPSHOT_FOLDERS: usize = 16;
+
+/// The next argument, as the value of an option that takes text.
+fn text_value(
+    remaining: &mut std::slice::Iter<'_, OsString>,
+    problem: &'static str,
+) -> Result<OsString, &'static str> {
+    remaining
+        .next()
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .ok_or(problem)
+}
+
+fn parse_snapshot(arguments: &[OsString]) -> Result<SnapshotArguments, &'static str> {
+    let mut parsed = SnapshotArguments {
+        folders: Vec::new(),
+        history: None,
+        as_of: None,
+        max_seconds: None,
+    };
+    let mut json = false;
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        match argument.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--folder") if parsed.folders.len() < MAX_SNAPSHOT_FOLDERS => {
+                parsed
+                    .folders
+                    .push(text_value(&mut remaining, "--folder needs a folder")?);
+            }
+            Some("--history") if parsed.history.is_none() => {
+                parsed.history = Some(text_value(&mut remaining, "--history needs a folder")?);
+            }
+            Some("--as-of") if parsed.as_of.is_none() => {
+                parsed.as_of = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, AS_OF.min, AS_OF.max))
+                        .ok_or(AS_OF.problem)?,
+                );
+            }
+            Some("--max-seconds") if parsed.max_seconds.is_none() => {
+                parsed.max_seconds = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, MAX_SECONDS.min, MAX_SECONDS.max))
+                        .ok_or(MAX_SECONDS.problem)?,
+                );
+            }
+            _ => {
+                return Err(
+                    "snapshot takes --json, up to 16 --folder FOLDER, and optionally \
+                            --history FOLDER, --as-of SECONDS and --max-seconds N, each once",
+                );
+            }
+        }
+    }
+    if !json {
+        return Err("snapshot needs --json; it is the only output format in this preview");
+    }
+    Ok(parsed)
+}
+
+fn parse_trend(arguments: &[OsString]) -> Result<TrendArguments, &'static str> {
+    let mut history: Option<OsString> = None;
+    let (mut days, mut top): (Option<u64>, Option<u64>) = (None, None);
+    let mut json = false;
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        match argument.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--history") if history.is_none() => {
+                history = Some(text_value(&mut remaining, "--history needs a folder")?);
+            }
+            Some("--days") if days.is_none() => {
+                days = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, 1, 36_500))
+                        .ok_or("--days needs a whole number from 1 to 36500, once")?,
+                );
+            }
+            Some("--top") if top.is_none() => {
+                top = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, 0, 1000))
+                        .ok_or("--top needs a whole number from 0 to 1000, once")?,
+                );
+            }
+            _ => {
+                return Err(
+                    "trend takes --json, and optionally --history FOLDER, --days N and --top N",
+                );
+            }
+        }
+    }
+    if !json {
+        return Err("trend needs --json; it is the only output format in this preview");
+    }
+    Ok(TrendArguments {
+        history,
+        days: days.unwrap_or(DEFAULT_TREND_DAYS),
+        top: top.unwrap_or(DEFAULT_TREND_TOP),
+    })
+}
+
+const DEFAULT_TREND_DAYS: u64 = 90;
+const DEFAULT_TREND_TOP: u64 = 10;
+
+/// A time of day as `HH:MM`, 24-hour.
+fn time_of_day(text: &str) -> Option<String> {
+    let (hours, minutes) = text.split_once(':')?;
+    let number = |digits: &str, max: u32| {
+        (digits.len() == 2 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| digits.parse::<u32>().ok())
+            .flatten()
+            .filter(|number| *number <= max)
+    };
+    Some(format!(
+        "{:02}:{:02}",
+        number(hours, 23)?,
+        number(minutes, 59)?
+    ))
+}
+
+/// A task name: letters, digits, spaces, `-`, `_` and `.`, up to 100
+/// characters, and no task folder.
+fn task_name(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let usable = !trimmed.is_empty()
+        && trimmed.chars().count() <= 100
+        && trimmed
+            .chars()
+            .all(|character| character.is_alphanumeric() || " -_.".contains(character));
+    usable.then(|| trimmed.to_string())
+}
+
+fn parse_schedule(arguments: &[OsString]) -> Result<ScheduleArguments, &'static str> {
+    let mut parsed = ScheduleArguments {
+        every: history::Every::Day,
+        day: "SUN".to_string(),
+        at: "12:00".to_string(),
+        folders: Vec::new(),
+        history: None,
+        name: history::DEFAULT_TASK_NAME.to_string(),
+        remove: false,
+        confirm: false,
+    };
+    let (mut json, mut every, mut day, mut at, mut name) = (false, false, false, false, false);
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        match argument.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--confirm") if !parsed.confirm => parsed.confirm = true,
+            Some("--remove") if !parsed.remove => parsed.remove = true,
+            Some("--every") if !every => {
+                every = true;
+                let problem = "--every needs day or week";
+                parsed.every = match text_value(&mut remaining, problem)?.to_str() {
+                    Some("day") => history::Every::Day,
+                    Some("week") => history::Every::Week,
+                    _ => return Err(problem),
+                };
+            }
+            Some("--day") if !day => {
+                day = true;
+                let problem = "--day needs MON, TUE, WED, THU, FRI, SAT or SUN";
+                let text = text_value(&mut remaining, problem)?;
+                let text = text.to_str().unwrap_or_default().to_ascii_uppercase();
+                if !["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].contains(&text.as_str()) {
+                    return Err(problem);
+                }
+                parsed.day = text;
+            }
+            Some("--at") if !at => {
+                at = true;
+                let problem = "--at needs a time of day such as 09:30";
+                let text = text_value(&mut remaining, problem)?;
+                parsed.at = time_of_day(text.to_str().unwrap_or_default()).ok_or(problem)?;
+            }
+            Some("--folder") if parsed.folders.len() < MAX_SNAPSHOT_FOLDERS => {
+                parsed
+                    .folders
+                    .push(text_value(&mut remaining, "--folder needs a folder")?);
+            }
+            Some("--history") if parsed.history.is_none() => {
+                parsed.history = Some(text_value(&mut remaining, "--history needs a folder")?);
+            }
+            Some("--name") if !name => {
+                name = true;
+                let problem = "--name needs a task name of letters, digits, spaces, -, _ and .";
+                let text = text_value(&mut remaining, problem)?;
+                parsed.name = task_name(text.to_str().unwrap_or_default()).ok_or(problem)?;
+            }
+            _ => return Err("unknown or repeated option for schedule"),
+        }
+    }
+    if !json {
+        return Err("schedule needs --json; it is the only output format in this preview");
+    }
+    if parsed.remove && (every || day || at || !parsed.folders.is_empty()) {
+        return Err("schedule --remove takes only --name, --confirm and --json");
+    }
+    if day && parsed.every != history::Every::Week {
+        return Err("--day is only for --every week");
+    }
+    Ok(parsed)
 }
 
 /// Reads an option's value: decimal digits only, within the range.
@@ -1345,6 +1632,178 @@ fn restore(arguments: &RestoreArguments) -> Answer {
             EXIT_FOLDER_REFUSED,
             format!("error: nothing was restored: {reason}"),
         ),
+    }
+}
+
+/// The history folder: the one given, or the default one.
+fn history_folder(given: Option<&OsString>) -> Result<PathBuf, Answer> {
+    match given {
+        Some(folder) => path::absolute(folder)
+            .ok()
+            .filter(|folder| {
+                // Characters that no Windows file name may contain.
+                folder.to_str().is_some_and(|text| {
+                    !text
+                        .chars()
+                        .any(|character| character.is_control() || "\"<>|?*".contains(character))
+                        && !text.get(2..).unwrap_or_default().contains(':')
+                })
+            })
+            .map(|folder| folder.components().collect())
+            .ok_or_else(|| {
+                Answer::failure(
+                    EXIT_USAGE,
+                    "error: --history needs a usable folder name".to_string(),
+                )
+            }),
+        None => history::default_folder().ok_or_else(|| {
+            Answer::failure(
+                EXIT_USAGE,
+                "error: LOCALAPPDATA is not set; name a folder with --history".to_string(),
+            )
+        }),
+    }
+}
+
+/// Usage reports in a snapshot list this many rows, with folder totals
+/// this many levels deep, so that trend can see which folders grew.
+const SNAPSHOT_TOP: &str = "100";
+const SNAPSHOT_FOLDER_DEPTH: &str = "2";
+
+fn snapshot(arguments: &SnapshotArguments, started: Instant) -> Answer {
+    let history = match history_folder(arguments.history.as_ref()) {
+        Ok(folder) => folder,
+        Err(answer) => return answer,
+    };
+    let failed_to_write = |reason: &str| {
+        Answer::failure(
+            EXIT_OUTPUT_FAILED,
+            format!("error: the snapshot could not be written: {reason}"),
+        )
+    };
+    if fs::create_dir_all(&history).is_err() {
+        return failed_to_write("the history folder could not be created");
+    }
+    let as_of = arguments.as_of.unwrap_or_else(now_unix);
+    let volumes = volume::list();
+    let mut written = Vec::new();
+    let document = history::volumes_document(as_of, &volumes);
+    match history::write_new(&history, "volumes", as_of, &document) {
+        Ok(file) => written.push(history::Written {
+            kind: "volumes",
+            root: None,
+            file,
+            status: "complete".to_string(),
+        }),
+        Err(reason) => return failed_to_write(reason),
+    }
+
+    let mut failed = Vec::new();
+    for folder in &arguments.folders {
+        let mut words: Vec<OsString> = [
+            "usage",
+            "--json",
+            "--top",
+            SNAPSHOT_TOP,
+            "--folder-depth",
+            SNAPSHOT_FOLDER_DEPTH,
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        words.push(OsString::from("--as-of"));
+        words.push(OsString::from(as_of.to_string()));
+        if let Some(limit) = arguments.max_seconds {
+            let left = limit.saturating_sub(started.elapsed().as_secs());
+            words.push(OsString::from("--max-seconds"));
+            words.push(OsString::from(left.to_string()));
+        }
+        words.push(OsString::from("--"));
+        words.push(folder.clone());
+        let answer = execute(&words);
+        let folder_text = folder.to_string_lossy().into_owned();
+        if answer.status != EXIT_OK {
+            let reason = answer
+                .stderr
+                .lines()
+                .next()
+                .unwrap_or("the folder could not be measured")
+                .trim_start_matches("error: ")
+                .to_string();
+            failed.push((folder_text, reason));
+            continue;
+        }
+        let root = history::usage_root(&answer.stdout).unwrap_or(folder_text);
+        let stem = format!("usage-{}", history::slug(&root));
+        match history::write_new(&history, &stem, as_of, &answer.stdout) {
+            Ok(file) => written.push(history::Written {
+                kind: "usage",
+                status: history::report_status(&answer.stdout),
+                root: Some(root),
+                file,
+            }),
+            Err(reason) => return failed_to_write(reason),
+        }
+    }
+    Answer::report(history::snapshot_report(
+        &history, as_of, &volumes, &written, &failed,
+    ))
+}
+
+fn trend(arguments: &TrendArguments) -> Answer {
+    let history = match history_folder(arguments.history.as_ref()) {
+        Ok(folder) => folder,
+        Err(answer) => return answer,
+    };
+    match history::trend(&history, arguments.days, arguments.top) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: the trend could not be read: {reason}"),
+        ),
+    }
+}
+
+fn schedule(arguments: &ScheduleArguments) -> Answer {
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: the task was not changed: {reason}"),
+        )
+    };
+    let mut folders = Vec::new();
+    for folder in &arguments.folders {
+        match scope::resolve_root(folder) {
+            Ok(root) => folders.push(root.to_string_lossy().into_owned()),
+            Err(refusal) => {
+                return refused(&format!("a folder was refused: {}", refusal.reason()));
+            }
+        }
+    }
+    let history = match &arguments.history {
+        Some(_) => match history_folder(arguments.history.as_ref()) {
+            Ok(folder) => Some(folder),
+            Err(answer) => return answer,
+        },
+        None => None,
+    };
+    let Ok(executable) = std::env::current_exe() else {
+        return refused("the path of this program is not known");
+    };
+    let request = history::Schedule {
+        name: arguments.name.clone(),
+        every: arguments.every,
+        day: arguments.day.clone(),
+        at: arguments.at.clone(),
+        folders,
+        history,
+        remove: arguments.remove,
+        confirm: arguments.confirm,
+        executable,
+    };
+    match history::schedule(&request) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => refused(&reason),
     }
 }
 

@@ -39,8 +39,9 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 
 const INSTRUCTIONS: &str = "CleanDrive reports what fills a Windows disk. Every tool only \
-reads, except save_report, which writes one new report file and never replaces an existing \
-one. No tool deletes, moves or changes a file. A tier or a suggestion in a report is a review \
+reads, except save_report, which writes one new report file, and snapshot, which adds files \
+to CleanDrive's own history folder; neither replaces an existing file. No tool deletes, \
+moves or changes a file. A tier or a suggestion in a report is a review \
 priority, never permission to delete. Copy sizes from the *_text members instead of \
 calculating them. Say so when a report's status is partial. A plan is a list for the user \
 to decide on; never act on it yourself. Ask the user which folder or \
@@ -127,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 15] = [
+static TOOLS: [Tool; 17] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -368,6 +369,48 @@ static TOOLS: [Tool; 15] = [
                 "Absolute path of the newer saved report.",
             ),
             optional("top", whole("--top", 0, 1_000_000), TOP),
+        ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "snapshot",
+        title: "Record free space and usage for trend",
+        description: "Records the free space of every fixed drive, and a usage report of each \
+                      folder given, as new files in CleanDrive's history folder, for trend. \
+                      Writes only there and never replaces a file. Call it when the user wants \
+                      to follow how a drive fills over time.",
+        command: &["snapshot"],
+        parameters: &[
+            optional(
+                "folders",
+                Kind::Folders { option: "--folder" },
+                "Folders or drives whose usage to record too, up to 16. Absolute paths.",
+            ),
+            MAX_SECONDS,
+        ],
+        read_only: false,
+        removal: false,
+    },
+    Tool {
+        name: "trend",
+        title: "How fast each drive fills",
+        description: "Reads the snapshots recorded earlier and says, per drive, how fast free \
+                      space falls and in how many days it would run low and run out at that \
+                      rate; and per followed folder, what grew between its oldest and newest \
+                      snapshot. With no snapshots yet, says how to start.",
+        command: &["trend"],
+        parameters: &[
+            optional(
+                "days",
+                whole("--days", 1, 36_500),
+                "Use only snapshots from this many days before the newest one. Default 90.",
+            ),
+            optional(
+                "top",
+                whole("--top", 0, 1000),
+                "Folder changes listed per followed folder, 0 for all. Default 10.",
+            ),
         ],
         read_only: true,
         removal: false,
@@ -953,7 +996,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
     let mut words: Vec<OsString> = command.iter().map(OsString::from).collect();
     let scans = !matches!(
         command.as_slice(),
-        ["volumes"] | ["diff"] | ["apply"] | ["restore"] | ["virtual"]
+        ["volumes"] | ["diff"] | ["apply"] | ["restore"] | ["virtual"] | ["trend"]
     );
     words.push(OsString::from("--json"));
     words.extend(options);

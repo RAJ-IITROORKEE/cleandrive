@@ -42,7 +42,7 @@ claude mcp add cleandrive -- cleandrive mcp --allow D:/work --allow E:/
 { "command": "cleandrive", "args": ["mcp", "--allow", "D:/work", "--allow", "E:/"] }
 ```
 
-- Every path a tool is given must lie inside an allowed folder: the folder to scan, a folder named for a plan, the two reports of a `diff`, and the file `save_report` writes. `.` and `..` are resolved before the check, and letter case does not matter.
+- Every path a tool is given must lie inside an allowed folder: the folder to scan, a folder named for a plan, the two reports of a `diff`, the folders of a `snapshot`, and the file `save_report` writes. `.` and `..` are resolved before the check, and letter case does not matter.
 - A path outside gets a tool result with `isError: true` and the text "this server is limited to certain folders, and the path is not inside one". Nothing is read or written.
 - `caches` looks at the user profile and is refused unless the profile lies inside an allowed folder.
 - `volumes` names no folder and stays available.
@@ -58,17 +58,26 @@ Every tool returns one text item: the same JSON report the command of the same n
 | `usage` | [`usage`](usage.md) | `folder`*, `top`, `stale_days`, `folder_depth`, `max_seconds` |
 | `dev_scan` | [`dev scan`](dev-scan.md) | `folder`*, `top`, `inactive_days`, `depth`, `max_seconds` |
 | `projects` | [`projects`](projects.md) | `folder`*, `top`, `inactive_days`, `depth`, `max_seconds` |
+| `repos` | [`repos`](repos.md) | `folder`*, `top`, `depth`, `max_seconds` |
 | `plan` | [`plan`](plan.md) | `folder`*, `include` (a list of paths), `top`, `inactive_days`, `max_seconds` |
 | `caches` | [`caches`](caches.md) | `top`, `max_seconds` |
+| `agents` | [`agents`](agents.md) | `top`, `max_seconds` |
+| `virtual` | [`virtual`](virtual.md) | `max_seconds` |
+| `toolchains` | [`toolchains`](toolchains.md) | `max_seconds` |
 | `duplicates` | [`duplicates`](duplicates.md) | `folder`*, `min_size_kb`, `top`, `max_read_mb`, `max_seconds` |
 | `diff` | [`diff`](diff.md) | `older`*, `newer`*, `top` |
-| `save_report` | one of the six scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
+| `snapshot` | [`snapshot`](history.md) | `folders` (a list of paths), `max_seconds` |
+| `trend` | [`trend`](history.md) | `days`, `top` |
+| `save_report` | one of the scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
+| `apply` | [`apply`](apply.md), only with `--allow-removal` | `plan_file`*, `plan_id`*, `items`*, `confirm`, `holding` |
+| `restore` | [`restore`](apply.md), only with `--allow-removal` | `entry`*, `confirm` |
 
 \* required. `folder` and the file arguments are absolute paths; forward slashes are accepted.
 
-- **Eight tools only read** and are marked `readOnlyHint: true`. That includes `plan`: making a plan removes nothing.
+- **Every other tool only reads** and is marked `readOnlyHint: true`. That includes `plan`: making a plan removes nothing.
 - **`apply` and `restore` exist only on a server started with `--allow-removal`.** They move approved plan items into the Recycle Bin and back, as [apply.md](apply.md) describes, and are marked `destructiveHint: true` so that a client asks before each call. With `--allow`, the plan file, the holding folder and every item must lie in an allowed folder.
-- **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `dev_scan`, `projects`, `plan`, `caches` or `duplicates`; the scan runs with its default options.
+- **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `repos`, `dev_scan`, `projects`, `plan`, `caches`, `agents`, `toolchains` or `duplicates`; the scan runs with its default options.
+- **`snapshot` adds new files to CleanDrive's history folder** (`%LOCALAPPDATA%\CleanDrive\history`), which may lie outside `--allow`; the `folders` it records must lie inside. It is marked like `save_report`. `schedule` is not a tool: creating a task that keeps running is left to the user's own command line.
 - **No tool deletes anything.** Without `--allow-removal`, no tool moves or changes a file either.
 
 ## Differences from the command line

@@ -95,9 +95,9 @@ uninstalling. uninstall_with is the owner's way; CleanDrive runs nothing. Nothin
 const MAX_GROUP_FILES: usize = 20;
 
 /// A volume is short of space below this many available bytes.
-const LOW_SPACE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+pub(crate) const LOW_SPACE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// A volume is short of space when less than one part in this many is available.
-const LOW_SPACE_FRACTION: u64 = 20;
+pub(crate) const LOW_SPACE_FRACTION: u64 = 20;
 
 #[derive(Default)]
 struct TierTotal {

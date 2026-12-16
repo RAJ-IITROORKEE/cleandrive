@@ -10,7 +10,7 @@ metadata:
 
 # CleanDrive (early preview)
 
-CleanDrive reports how full each drive is, where the space went, which development leftovers a folder or drive holds, which projects hold them, what the caches and tool folders in the user profile take, and which files are exact copies of each other. It only reads; the one file it can write is a report you ask it to save. This skill has no step that deletes, moves or changes a file, and you must not add one.
+CleanDrive reports how full each drive is, where the space went, which development leftovers a folder or drive holds, which projects hold them, what the caches and tool folders in the user profile take, and which files are exact copies of each other. It only reads; the files it can write are a report you ask it to save and the snapshots `snapshot` adds to its own history folder. This skill has no step that deletes, moves or changes a file, and you must not add one.
 
 ## Rules
 
@@ -41,10 +41,11 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | Which old toolchain, runtime and extension versions are installed | `toolchains` | the toolchains report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
+| How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff`, `snapshot`, `trend` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -535,6 +536,30 @@ Under each table: the family's `uninstall_with`.
 | **Keep** | `in_use` is true, or `older` is false | It is in use, or the newest. |
 | **Review** | `older` is true | Name the owner's uninstall command, and that a project may still pin this version (rust-toolchain.toml, .nvmrc, a Gradle wrapper, global.json). Never run the command. |
 
+## Trend report (`trend`)
+
+### 1. Drives over time
+
+From `drives`, in report order.
+
+| Drive | Snapshots | Days | Free now | Change | Per week | Outlook | Low in | Full in |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `root` (`label`) | `snapshots` | `days_spanned` | `available_text` | `change_text` | `per_week_text` or - | `outlook` | `days_until_low` days, **now** when `low_space_now`, or - | `days_until_full` days or - |
+
+### 2. Growing folders
+
+One table per entry of `folders` that has `changes`: its `root`, `days_between`, `bytes_before_text`, `bytes_after_text` and `change_text` above it, then
+
+| # | Folder | Before | After | Change | Direction | Suggestion |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `path` | `before_text` or - | `after_text` or - | `change_text` | `direction` | **Look closer** for `grew` and `appeared`, with the scan to run on it; `-` otherwise |
+
+### 3. Insights and what you can do next
+
+Say how much history there is (`snapshots.first_as_of_unix` to `last_as_of_unix`) and that a fit over few snapshots or few days is rough. For a drive that is `filling`, name the growing folders and offer `usage` or `dev scan` on them. With no snapshots or `too_little_history`, offer `snapshot` now and `schedule` for later.
+
+`schedule` creates a Windows scheduled task. Run it without `--confirm` first, show the user `task_command` and `settings`, and add `--confirm` only after they agree. It is not an MCP tool; on MCP, give the user the command to run.
+
 ## Changes report (`diff`)
 
 Write these four sections, with these headings, in this order.
@@ -578,7 +603,7 @@ Say this where it matters. Idle or stale means no file was written, not that som
 
 ## What the commands never do
 
-They never follow links or junctions, never touch files that are not stored on the local disk, and never delete anything. Only `apply` and `restore` move folders, and only with `--confirm`; besides that, the only file written is the one named with `--save`, never over an existing one. `dev scan`, `projects` and `plan` also never enter `.git`, `.svn` or `.hg` and never search Windows, Program Files, ProgramData, AppData or the dot-folders in a user profile. `usage` measures those locations and marks them protected, and `caches` measures the cache and tool folders among them. Only `duplicates` opens files, to read them, and it leaves protected locations out. Sizes are logical file sizes, not a promise of the space that removal would free.
+They never follow links or junctions, never touch files that are not stored on the local disk, and never delete anything. Only `apply` and `restore` move folders, and only with `--confirm`; `schedule --confirm` creates or removes its own scheduled task; besides that, the only files written are the one named with `--save` and the snapshots `snapshot` adds to its history folder, never over an existing one. `dev scan`, `projects` and `plan` also never enter `.git`, `.svn` or `.hg` and never search Windows, Program Files, ProgramData, AppData or the dot-folders in a user profile. `usage` measures those locations and marks them protected, and `caches` measures the cache and tool folders among them. Only `duplicates` opens files, to read them, and it leaves protected locations out. Sizes are logical file sizes, not a promise of the space that removal would free.
 
 ## References
 

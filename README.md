@@ -29,6 +29,7 @@ CleanDrive answers these questions, and stops there:
 | Which old toolchain, runtime and extension versions are still installed? | `cleandrive toolchains` |
 | Which files exist more than once? | `cleandrive duplicates` |
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
+| How fast is each drive filling, and when will it run out? | `cleandrive snapshot` (or `schedule`), then `cleandrive trend` |
 | Exactly which folders could go, for me to decide on? | `cleandrive plan` |
 
 It reports and does not decide. Nothing is ever deleted: the folders you approve from a plan are moved to the Recycle Bin, after each one is checked again, and can be put back.
@@ -92,6 +93,9 @@ cleandrive caches --json                          # tool caches and tool folders
 cleandrive agents --json --max-seconds 120        # what Codex, Claude Code, OpenCode and others keep
 cleandrive virtual --json                         # WSL and Docker virtual disks, and Docker's own usage
 cleandrive toolchains --json                      # old Rust, Node, Python, JDK, SDK and extension versions
+cleandrive snapshot --json --folder D:/           # record free space (and D:'s usage) for trend
+cleandrive trend --json                           # how fast each drive fills, days until low and full
+cleandrive schedule --json --every day            # dry run; add --confirm to snapshot daily, no window
 cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 cleandrive usage D:/ --json --max-seconds 90      # stop after 90 seconds with what was seen
 ```
@@ -163,6 +167,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 **`duplicates`** finds files that hold exactly the same bytes: the same size and the same SHA-256. Files of a size that occurs once are never opened; the others are sampled, and only those that still match are read in full, up to a read budget. Two names of one file (hard links) count once. It reports each group with every copy's path and age, and it does not say which copy to keep, because it cannot know. See [docs/duplicates.md](docs/duplicates.md).
 
 **`--save` and `diff`** show growth. Any scan can also write its report to a new file, and `diff` compares two saved reports of the same folder: what grew, shrank, appeared and disappeared, largest movement first. A saved report is never overwritten. See [docs/diff.md](docs/diff.md).
+
+**`snapshot`, `trend` and `schedule`** follow a drive over time. `snapshot` records free space per drive, and a usage report of any folder you name, as small files in a history folder; `trend` fits how fast each drive fills and says in how many days it would run low and run out, and what grew in each followed folder; `schedule` creates a Windows task that takes a snapshot every day or week, without elevation and without a window. See [docs/history.md](docs/history.md).
 
 **`repos`** reads every Git repository and worktree below a folder straight from `.git`, without Git and without writing anything: staged, changed, deleted and untracked files, stashes, whether the last commit is known to the remote, and worktrees whose folder is gone. On 105 real repositories its counts matched `git status`, apart from four explained cases. See [docs/repos.md](docs/repos.md).
 
@@ -302,7 +308,8 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/toolchains.md](docs/toolchains.md) | `toolchains`: families, in use, older |
 | [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |
-| [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the nine tools, limiting it to folders, protocol details |
+| [docs/history.md](docs/history.md) | `snapshot`, `trend` and `schedule`: free space over time, fill rate, the scheduled task |
+| [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the tools, limiting it to folders, protocol details |
 | [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The runs on real drives: numbers, checks, and what they found wrong |
 | [docs/research.md](docs/research.md) | Design research: prior tools, Windows scanning, agent safety |
 | [skills/cleandrive/](skills/cleandrive/) | The Agent Skill, its report formats and worked examples |

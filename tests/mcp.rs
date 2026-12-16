@@ -26,9 +26,18 @@ impl Session {
 
     /// Starts the server with more arguments after `mcp`.
     fn start_with(arguments: &[&str]) -> Self {
+        Session::start_with_environment(arguments, &[])
+    }
+
+    /// Starts the server with more arguments and environment variables.
+    fn start_with_environment(
+        arguments: &[&str],
+        environment: &[(&str, &std::path::Path)],
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cleandrive"))
             .arg("mcp")
             .args(arguments)
+            .envs(environment.iter().map(|(name, value)| (*name, *value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -186,6 +195,8 @@ fn the_tools_are_listed_with_a_schema_each() {
             "toolchains",
             "duplicates",
             "diff",
+            "snapshot",
+            "trend",
             "save_report"
         ]
     );
@@ -201,10 +212,11 @@ fn the_tools_are_listed_with_a_schema_each() {
                 "{name} requires an argument it does not describe"
             );
         }
-        // Only the tool that writes a report file is not read-only.
+        // Only the tools that write a report or history file are not
+        // read-only.
         assert_eq!(
             tool.get("annotations").get("readOnlyHint").as_bool(),
-            name != "save_report",
+            !matches!(name, "save_report" | "snapshot"),
             "{name}"
         );
         assert_ne!(
@@ -638,4 +650,40 @@ fn mcp_takes_only_the_allow_option() {
         assert_eq!(run.status, Some(2), "arguments: {arguments:?}");
         assert_eq!(run.stdout, "", "arguments: {arguments:?}");
     }
+}
+
+#[test]
+fn snapshot_records_into_the_history_folder_and_trend_reads_it() {
+    let fixture = small_tree("mcp-snapshot");
+    let local = fixture.path("local");
+    let scanned = fixture.path("scanned");
+    let allow = scanned.to_str().unwrap().to_string();
+    let mut session =
+        Session::start_with_environment(&["--allow", &allow], &[("LOCALAPPDATA", &local)]);
+
+    let outside = session.call(
+        "snapshot",
+        &format!(r#"{{"folders":["{}"]}}"#, json_path(&fixture.path("local"))),
+    );
+    assert!(outside.get("isError").as_bool());
+
+    let recorded = session.call(
+        "snapshot",
+        &format!(r#"{{"folders":["{}"]}}"#, json_path(&scanned)),
+    );
+    assert!(!recorded.get("isError").as_bool(), "{}", text_of(&recorded));
+    let report = parse_json(text_of(&recorded));
+    let history = local.join("CleanDrive").join("history");
+    assert_eq!(report.get("history").as_str(), history.to_str().unwrap());
+    let written = report.get("written").as_list();
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[1].get("root").as_str(), scanned.to_str().unwrap());
+
+    let trend = session.call("trend", r#"{"days":30}"#);
+    assert!(!trend.get("isError").as_bool(), "{}", text_of(&trend));
+    let report = parse_json(text_of(&trend));
+    assert_eq!(report.get("snapshots").get("volume_files").as_u64(), 1);
+    assert_eq!(report.get("snapshots").get("usage_files").as_u64(), 1);
+    assert_eq!(report.get("days").as_u64(), 30);
+    session.finish();
 }
