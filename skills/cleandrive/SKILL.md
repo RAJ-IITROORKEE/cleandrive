@@ -34,13 +34,14 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | Where the space is: biggest folders and files, old files, kinds of file | `usage` | the usage report |
 | Development leftovers: `node_modules`, build output, virtual environments, caches, old builds | `dev scan` | the leftovers report |
 | Which projects hold the leftovers, and which are idle | `projects` | the projects report |
+| Whether a project or an agent's worktree holds uncommitted, unpushed or stashed work | `repos` | the repositories report |
 | What package managers, browsers, editors and coding agents keep in the user profile | `caches` | the caches report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `plan`, `caches`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -349,6 +350,21 @@ Use the first label that applies. `version_control` shows that a repository is t
 ### 5. Insights and what you can do next
 
 Three to five bullets backed by numbers: the project with the most leftovers, how many projects are idle, how much is tier 1, anything `partial`. Then: nothing was deleted or changed; offer a `dev scan` of one project; one question.
+
+## Repositories report (`repos`)
+
+| # | Repository | Kind | Summary | Branch | Remote | Staged | Changed | Deleted | Untracked | Stashes | Idle | Suggestion |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `path` | `kind` | `summary` | `branch` | `remote_state` | `staged_files` | `changed_files` | `deleted_files` | `untracked_files` (`untracked_text`) | `stashes` | `idle_days` days | see below |
+
+| Label | Use it when | Then say |
+| --- | --- | --- |
+| **Keep** | `summary` is `uncommitted-work` or `stashed-work` | The work exists only here; name what (staged, changed, untracked, stashed). |
+| **Review** | `summary` is `unpushed` or `local-only` | The commits are not on a remote, so this folder is the only copy. |
+| **Re-scan** | `summary` is `unknown` or `complete` is false | Say the `problem`. |
+| **Look closer** | `summary` is `clean-and-pushed` | Its leftovers can be judged with `dev scan`; the work itself is on the remote. |
+
+After the table, list worktrees whose folder is gone (`worktrees[].exists` false). Before you suggest moving any part of a project or a worktree, run `repos` on it; a project with uncommitted, stashed or unpushed work is never a candidate as a whole.
 
 ## Removal plan (`plan`)
 

@@ -29,6 +29,10 @@
 //!   holding folder, the log of moves, and putting them back.
 //! - `system`: the current user's identity and the programs holding files
 //!   open. Like `volume`, it calls Windows directly and may use `unsafe`.
+//! - `repos`: what Git knows about a working copy, read from `.git`.
+//! - `gitobject`: Git's object store, read to compare the index with the
+//!   last commit.
+//! - `sha1`: Git's name for a file's content, to tell whether it changed.
 //! - `report`: the JSON documents.
 //! - `json`: reading JSON, for saved reports and for MCP requests.
 //! - `diff`: what changed between two saved reports.
@@ -46,14 +50,17 @@ mod cli;
 mod diff;
 mod duplicates;
 mod entry;
+mod gitobject;
 mod json;
 mod manifest;
 mod mcp;
 mod plan;
 mod removal;
 mod report;
+mod repos;
 mod rules;
 mod scope;
+mod sha1;
 mod sha256;
 mod survey;
 mod system;

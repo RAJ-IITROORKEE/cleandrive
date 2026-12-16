@@ -178,6 +178,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "usage",
             "dev_scan",
             "projects",
+            "repos",
             "plan",
             "caches",
             "duplicates",

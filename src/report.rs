@@ -15,6 +15,7 @@ use crate::category::Category;
 use crate::duplicates;
 use crate::json;
 use crate::plan::{self, Plan};
+use crate::repos;
 use crate::rules::{self, Rule};
 use crate::sha256;
 use crate::survey::{FileRow, Survey};
@@ -61,6 +62,12 @@ const PLAN_CAUTION: &str = "An item is a leftover folder that is tier 1 by evide
 that the person named. Tier 1 is a review priority, not proof that removing the folder is \
 safe. Sizes are logical bytes, not a promise of space that would be freed. A folder that has \
 changed since this plan was made no longer matches its item.";
+
+const REPOS_NOTE: &str = "Read from each .git folder without running Git and without changing \
+it. remote_state \"known\" means the commit is the remote branch's last known value here or \
+appears in its reflog; it is as fresh as the last fetch. Changed files are found by size, write \
+time and content hash; untracked files honour .gitignore and .git/info/exclude but not a global \
+excludes file. Nothing was changed.";
 
 /// A duplicate group lists at most this many of its files.
 const MAX_GROUP_FILES: usize = 20;
@@ -1197,6 +1204,178 @@ pub fn plan(
     json.string(PLAN_NEXT);
     json.raw(",\n\"caution\":");
     json.string(PLAN_CAUTION);
+    json.raw("}\n");
+    json.text
+}
+
+/// The order in which repository states are listed: what needs a person first.
+fn repo_rank(summary: &str) -> u8 {
+    match summary {
+        "uncommitted-work" => 0,
+        "stashed-work" => 1,
+        "unpushed" => 2,
+        "local-only" => 3,
+        "unknown" => 4,
+        _ => 5,
+    }
+}
+
+pub fn repos(
+    root: &str,
+    settings: &ProjectSettings,
+    as_of_unix: u64,
+    outcome: &Outcome,
+    states: &mut [repos::State],
+    time_limit_reached: bool,
+) -> String {
+    states.sort_by(|left, right| {
+        repo_rank(left.summary())
+            .cmp(&repo_rank(right.summary()))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    let limit = match settings.top {
+        0 => usize::MAX,
+        top => usize::try_from(top).unwrap_or(usize::MAX),
+    };
+    let count = |summary: &str| {
+        states
+            .iter()
+            .filter(|state| state.summary() == summary)
+            .count() as u64
+    };
+    let stale_worktrees: u64 = states
+        .iter()
+        .map(|state| state.worktrees.iter().filter(|(_, exists)| !exists).count() as u64)
+        .sum();
+    let all_complete = states.iter().all(|state| state.complete);
+    let tally = &outcome.tally;
+    let complete = all_complete
+        && failures(tally) == 0
+        && !outcome.entry_limit_reached
+        && !outcome.time_limit_reached
+        && !time_limit_reached;
+
+    let mut json = Json::with_capacity(8 * 1024);
+    json.raw("{\"schema\":1,\"command\":\"repos\",\"status\":");
+    json.string(if complete { "complete" } else { "partial" });
+    json.raw(",\n\"root\":");
+    json.string(root);
+    json.raw(",\"as_of_unix\":");
+    json.number(as_of_unix);
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
+    json.raw(",\n\"totals\":{\"repositories\":");
+    json.number(states.iter().filter(|state| !state.is_worktree).count() as u64);
+    json.raw(",\"worktrees\":");
+    json.number(states.iter().filter(|state| state.is_worktree).count() as u64);
+    for (name, summary) in [
+        ("uncommitted_work", "uncommitted-work"),
+        ("stashed_work", "stashed-work"),
+        ("unpushed", "unpushed"),
+        ("local_only", "local-only"),
+        ("unknown", "unknown"),
+        ("clean_and_pushed", "clean-and-pushed"),
+    ] {
+        json.raw(",\"");
+        json.raw(name);
+        json.raw("\":");
+        json.number(count(summary));
+    }
+    json.raw(",\"stale_worktree_entries\":");
+    json.number(stale_worktrees);
+    json.raw("},\n\"repositories\":[");
+    for (index, state) in states.iter().take(limit).enumerate() {
+        json.raw(if index == 0 { "\n" } else { ",\n" });
+        json.raw("{\"path\":");
+        json.string(&state.path.to_string_lossy());
+        json.raw(",\"kind\":");
+        json.string(if state.is_worktree {
+            "worktree"
+        } else {
+            "repository"
+        });
+        json.raw(",\"main_repository\":");
+        json.string_or_null(
+            state
+                .main_repository
+                .as_deref()
+                .and_then(|path| path.to_str()),
+        );
+        json.raw(",\"summary\":");
+        json.string(state.summary());
+        json.raw(",\"branch\":");
+        json.string_or_null(state.branch.as_deref());
+        json.raw(",\"head\":");
+        json.string_or_null(
+            state
+                .head
+                .as_deref()
+                .map(|head| &head[..head.len().min(12)]),
+        );
+        json.raw(",\"upstream\":");
+        json.string_or_null(state.upstream.as_deref());
+        json.raw(",\"remote_state\":");
+        json.string(state.remote_state);
+        json.raw(",\"changed_files\":");
+        json.number(state.changed_files);
+        json.raw(",\"deleted_files\":");
+        json.number(state.deleted_files);
+        json.raw(",\"staged_files\":");
+        json.number_or_null(state.staged_files);
+        json.raw(",\"untracked_files\":");
+        json.number(state.untracked_files);
+        json.raw(",\"untracked_bytes\":");
+        json.number(state.untracked_bytes);
+        json.raw(",\"untracked_text\":");
+        json.size_text(state.untracked_bytes);
+        json.raw(",\"stashes\":");
+        json.number(state.stashes);
+        json.raw(",\"tracked_files\":");
+        json.number(state.tracked_files);
+        json.raw(",\"git_bytes\":");
+        json.number(state.git_bytes);
+        json.raw(",\"git_text\":");
+        json.size_text(state.git_bytes);
+        json.raw(",\"idle_days\":");
+        json.number_or_null(state.idle_days(as_of_unix));
+        json.raw(",\"worktrees\":[");
+        for (position, (path, exists)) in state.worktrees.iter().enumerate() {
+            if position > 0 {
+                json.raw(",");
+            }
+            json.raw("{\"path\":");
+            json.string(&path.to_string_lossy());
+            json.raw(",\"exists\":");
+            json.boolean(*exists);
+            json.raw("}");
+        }
+        json.raw("],\"complete\":");
+        json.boolean(state.complete);
+        json.raw(",\"problem\":");
+        json.string_or_null(state.problem);
+        json.raw("}");
+    }
+    json.raw(if states.is_empty() || limit == 0 {
+        "]"
+    } else {
+        "\n]"
+    });
+    json.raw(",\n\"omitted\":");
+    json.number(states.len().saturating_sub(limit) as u64);
+    json.raw(",\n\"visited\":{\"directories\":");
+    json.number(tally.directories);
+    json.raw(",\"entries\":");
+    json.number(tally.entries);
+    json.raw("},\n");
+    json.errors(tally, 0);
+    json.raw(",\n\"entry_limit_reached\":");
+    json.boolean(outcome.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(outcome.time_limit_reached || time_limit_reached);
+    json.raw(",\n\"note\":");
+    json.string(REPOS_NOTE);
     json.raw("}\n");
     json.text
 }

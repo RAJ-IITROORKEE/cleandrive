@@ -15,7 +15,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
-use crate::{caches, diff, duplicates, mcp, plan, removal, report, scope, survey, volume, walk};
+use crate::{
+    caches, diff, duplicates, mcp, plan, removal, report, repos, scope, survey, volume, walk,
+};
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
 
@@ -27,6 +29,7 @@ Usage:
   cleandrive usage <folder> --json [options]
   cleandrive dev scan <folder> --json [options]
   cleandrive projects <folder> --json [options]
+  cleandrive repos <folder> --json [options]
   cleandrive plan <folder> --json [options]
   cleandrive caches --json [options]
   cleandrive duplicates <folder> --json [options]
@@ -78,6 +81,12 @@ projects
   One row per project below <folder>: its size, how much of it is leftovers
   as dev scan finds them, how long it has been idle, and its version control.
   Takes --depth, --top (default 50) and --inactive-days like dev scan.
+
+repos
+  Every Git repository and worktree below <folder>: branch, whether its last
+  commit is known to its remote, files changed, deleted or untracked, stashes,
+  and the size of .git. Read from .git directly; Git is not needed and
+  nothing in the repository changes. Takes --depth and --top (default 50).
 
 plan
   Lists the exact folders that could be removed, for a person to decide on:
@@ -388,6 +397,23 @@ const PLAN: Command = Command {
     no_json: "plan needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for plan",
 };
+const REPOS: Command = Command {
+    flags: &[
+        &DEPTH,
+        &TOP_TARGETS,
+        &AS_OF,
+        &MAX_ENTRIES,
+        &MAX_SECONDS,
+        &WORKERS,
+    ],
+    places: 1,
+    saves: true,
+    includes: false,
+    too_many_places: "repos takes exactly one folder",
+    too_few_places: "repos needs a folder",
+    no_json: "repos needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for repos",
+};
 const CACHES: Command = Command {
     flags: &[&TOP_TARGETS, &AS_OF, &MAX_ENTRIES, &MAX_SECONDS, &WORKERS],
     places: 0,
@@ -472,6 +498,7 @@ enum Request {
     Duplicates(Given),
     Projects(Given),
     Plan(Given),
+    Repos(Given),
     Caches(Given),
     Diff(Given),
     Apply(ApplyArguments),
@@ -556,6 +583,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Duplicates(given)) => find_duplicates(&given),
         Ok(Request::Projects(given)) => projects(&given),
         Ok(Request::Plan(given)) => make_plan(&given),
+        Ok(Request::Repos(given)) => list_repos(&given),
         Ok(Request::Caches(given)) => measure_caches(&given),
         Ok(Request::Diff(given)) => compare_reports(&given),
         Ok(Request::Apply(arguments)) => apply(&arguments),
@@ -586,6 +614,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("projects"), ..] => {
             parse_command(&PROJECTS, &arguments[1..], started).map(Request::Projects)
         }
+        [Some("repos"), ..] => parse_command(&REPOS, &arguments[1..], started).map(Request::Repos),
         [Some("plan"), ..] => parse_command(&PLAN, &arguments[1..], started).map(Request::Plan),
         [Some("caches"), ..] => {
             parse_command(&CACHES, &arguments[1..], started).map(Request::Caches)
@@ -987,6 +1016,50 @@ fn make_plan(given: &Given) -> Answer {
         ),
         Err(refusal) => refused(refusal.reason()),
     }
+}
+
+fn list_repos(given: &Given) -> Answer {
+    let (root, root_text) = match accepted_root(given) {
+        Ok(accepted) => accepted,
+        Err(refusal) => return refusal,
+    };
+    let deadline = given.deadline();
+    let limits = Limits {
+        max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
+        max_entries: given.max_entries(),
+        workers: given.workers(),
+        deadline,
+        every_project: true,
+    };
+    let settings = report::ProjectSettings {
+        top: given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS),
+        max_seconds: given.max_seconds(),
+    };
+    let outcome = walk::scan(&root, false, &limits);
+    let mut states = Vec::new();
+    let mut out_of_time = false;
+    for project in outcome
+        .projects
+        .iter()
+        .filter(|project| project.repository.is_some())
+    {
+        if deadline.passed() {
+            out_of_time = true;
+            break;
+        }
+        states.push(repos::inspect(&project.path, deadline));
+    }
+    finish(
+        given,
+        report::repos(
+            &root_text,
+            &settings,
+            given.as_of_unix(),
+            &outcome,
+            &mut states,
+            out_of_time,
+        ),
+    )
 }
 
 fn measure_caches(given: &Given) -> Answer {

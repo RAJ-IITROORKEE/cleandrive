@@ -22,6 +22,7 @@ CleanDrive answers these questions, and stops there:
 | Which folders are development leftovers, and how big is each one? | `cleandrive dev scan` |
 | Which of them look regenerable and abandoned, and which need a person to look? | the tiers of `dev scan` |
 | Which projects hold the leftovers, and which projects are idle? | `cleandrive projects` |
+| Is there work in a repository that exists nowhere else? | `cleandrive repos` |
 | What do package managers, browsers, editors and coding agents keep in my user profile? | `cleandrive caches` |
 | Which files exist more than once? | `cleandrive duplicates` |
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
@@ -81,6 +82,7 @@ cleandrive volumes --json                         # how full is each drive
 cleandrive usage D:/ --json                       # largest folders and files, stale files, kinds of file
 cleandrive dev scan "C:/work/projects" --json     # development leftovers in one folder
 cleandrive projects "C:/work/projects" --json     # one row per project
+cleandrive repos "C:/work/projects" --json        # uncommitted, unpushed and stashed work in every Git repository
 cleandrive plan "C:/work/projects" --json --save plan.json   # numbered list of what could go; removes nothing
 cleandrive apply plan.json --plan-id <id> --items 1,3 --json   # dry run; add --confirm to move them to the Recycle Bin
 cleandrive caches --json                          # tool caches and tool folders in your user profile
@@ -149,6 +151,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 **`duplicates`** finds files that hold exactly the same bytes: the same size and the same SHA-256. Files of a size that occurs once are never opened; the others are sampled, and only those that still match are read in full, up to a read budget. Two names of one file (hard links) count once. It reports each group with every copy's path and age, and it does not say which copy to keep, because it cannot know. See [docs/duplicates.md](docs/duplicates.md).
 
 **`--save` and `diff`** show growth. Any scan can also write its report to a new file, and `diff` compares two saved reports of the same folder: what grew, shrank, appeared and disappeared, largest movement first. A saved report is never overwritten. See [docs/diff.md](docs/diff.md).
+
+**`repos`** reads every Git repository and worktree below a folder straight from `.git`, without Git and without writing anything: staged, changed, deleted and untracked files, stashes, whether the last commit is known to the remote, and worktrees whose folder is gone. On 105 real repositories its counts matched `git status`, apart from four explained cases. See [docs/repos.md](docs/repos.md).
 
 **`plan`** is the step before any removal. It lists every tier 1 leftover as a numbered item, with its size and what identifies the folder on disk, plus any tier 2 leftover you name yourself with `--include`. It removes nothing. See [docs/plan.md](docs/plan.md).
 
@@ -277,6 +281,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/usage.md](docs/usage.md) | `usage`: options, what is measured, file categories, every report field |
 | [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
 | [docs/projects.md](docs/projects.md) | `projects`: what a project is, every report field |
+| [docs/repos.md](docs/repos.md) | `repos`: what is read from `.git`, every report field, how it was checked |
 | [docs/plan.md](docs/plan.md) | `plan`: what gets into a plan, what an item records |
 | [docs/apply.md](docs/apply.md) | `apply` and `restore`: the checks before a move, the Recycle Bin, the log |
 | [docs/caches.md](docs/caches.md) | `caches`: the known locations, tool folders, every report field |

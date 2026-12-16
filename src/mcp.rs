@@ -127,7 +127,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 11] = [
+static TOOLS: [Tool; 12] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -206,6 +206,27 @@ static TOOLS: [Tool; 11] = [
                 whole("--inactive-days", 1, 36_500),
                 "Days without a write before a project counts as idle. Default 30.",
             ),
+            optional(
+                "depth",
+                whole("--depth", 0, 64),
+                "Folder levels searched below the folder. Default 64.",
+            ),
+            MAX_SECONDS,
+        ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "repos",
+        title: "Git state of every repository",
+        description: "Every Git repository and worktree below a folder: branch, whether its \
+                      last commit is known to its remote, staged, changed, deleted and \
+                      untracked files, stashes, and missing worktrees. Read from .git; \
+                      nothing changes. Check it before calling a project's work safe.",
+        command: &["repos"],
+        parameters: &[
+            FOLDER,
+            optional("top", whole("--top", 0, 1_000_000), TOP),
             optional(
                 "depth",
                 whole("--depth", 0, 64),
@@ -414,8 +435,9 @@ static TOOLS: [Tool; 11] = [
 
 /// The command words behind each report that `save_report` can save, and
 /// whether that command takes a folder.
-const SAVABLE: [(&str, &[&str], bool); 6] = [
+const SAVABLE: [(&str, &[&str], bool); 7] = [
     ("usage", &["usage"], true),
+    ("repos", &["repos"], true),
     ("dev_scan", &["dev", "scan"], true),
     ("projects", &["projects"], true),
     ("plan", &["plan"], true),
