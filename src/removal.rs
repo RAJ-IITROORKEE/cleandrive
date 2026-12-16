@@ -398,6 +398,26 @@ fn check(item: &PlanItem, request: &Request) -> Result<Checked, (Skip, String)> 
             "the folder lies in a protected location".into(),
         ));
     }
+    // A policy written after the plan still counts.
+    let rules = crate::policy::settings(item.path.parent()).map_err(|reason| {
+        (
+            Skip::Refused,
+            format!("a policy file cannot be read, so the folder is kept: {reason}"),
+        )
+    })?;
+    if let Some(kept) = rules.keeper().keeps(&item.path) {
+        return Err((
+            Skip::Refused,
+            match kept {
+                crate::policy::Kept::ByPolicy => {
+                    "a policy file (.cleandrive.toml) keeps this folder".into()
+                }
+                crate::policy::Kept::PolicyUnreadable => {
+                    "a policy file above this folder cannot be read, so it is kept".into()
+                }
+            },
+        ));
+    }
     let resolved = match scope::resolve_root(item.path.as_os_str()) {
         Ok(resolved) => resolved,
         Err(scope::Refusal::NotFound) => {

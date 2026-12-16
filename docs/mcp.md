@@ -69,6 +69,7 @@ Every tool returns one text item: the same JSON report the command of the same n
 | `snapshot` | [`snapshot`](history.md) | `folders` (a list of paths), `max_seconds` |
 | `trend` | [`trend`](history.md) | `days`, `top` |
 | `guard` | [`guard`](guard.md) | `drive`, `min_free_gb`, `min_free_percent` |
+| `policy` | [`policy`](policy.md) | `folder` |
 | `save_report` | one of the scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
 | `apply` | [`apply`](apply.md), only with `--allow-removal` | `plan_file`*, `plan_id`*, `items`*, `confirm`, `holding` |
 | `restore` | [`restore`](apply.md), only with `--allow-removal` | `entry`*, `confirm` |

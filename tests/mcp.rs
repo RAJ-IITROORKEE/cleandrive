@@ -37,6 +37,7 @@ impl Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cleandrive"))
             .arg("mcp")
             .args(arguments)
+            .env("CLEANDRIVE_USER_POLICY", "")
             .envs(environment.iter().map(|(name, value)| (*name, *value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -198,6 +199,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "snapshot",
             "trend",
             "guard",
+            "policy",
             "save_report"
         ]
     );

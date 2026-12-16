@@ -61,6 +61,7 @@ mod json;
 mod manifest;
 mod mcp;
 mod plan;
+mod policy;
 mod removal;
 mod report;
 mod repos;

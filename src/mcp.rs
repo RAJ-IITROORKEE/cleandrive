@@ -128,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 18] = [
+static TOOLS: [Tool; 19] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -441,6 +441,23 @@ static TOOLS: [Tool; 18] = [
                 "Require this percentage of the drive free.",
             ),
         ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "policy",
+        title: "The user's and the project's CleanDrive policy",
+        description: "Shows the policy in force for a folder: the idle and stale periods, the \
+                      folders kept out of tier 1 and plans, the folders the leftover scans \
+                      ignore, and size budgets, from the user's .cleandrive.toml and the \
+                      nearest one at or above the folder. Says so when a file cannot be read.",
+        command: &["policy"],
+        parameters: &[optional(
+            "folder",
+            Kind::Folder,
+            "Absolute path of the folder whose policy to show. Default: the server's current \
+             folder.",
+        )],
         read_only: true,
         removal: false,
     },
@@ -860,9 +877,10 @@ fn call(params: Option<&Value>, allowed: &Allowed) -> Result<String, &'static st
     Ok(match arguments(tool, given, allowed) {
         Ok(words) => {
             let answer = cli::execute(&words);
-            // `guard` reports low space with status 4; that is its answer,
-            // not a failure.
-            if answer.status == 0 || (tool.name == "guard" && !answer.stdout.is_empty()) {
+            // `guard` and `policy` write a report with a status that is not
+            // zero (low space, over budget, a policy that cannot be read);
+            // that report is their answer, not a failure.
+            if answer.status == 0 || !answer.stdout.is_empty() {
                 tool_result(&answer.stdout, false)
             } else {
                 // The first line says what was wrong; the usage text that

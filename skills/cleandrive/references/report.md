@@ -173,6 +173,8 @@ A tier is a review priority. It is never permission to delete.
 | `active` | A file in the project was written recently, so the project looks in use. |
 | `unknown-age` | No file was found to judge its age. |
 | `incomplete-evidence` | Part of it could not be read, so a recent file may have gone unseen. |
+| `kept-by-policy` | A `.cleandrive.toml` of the user or the project keeps it. |
+| `policy-unreadable` | A `.cleandrive.toml` above it cannot be read, so it is kept to be safe. |
 
 Per target:
 

@@ -86,6 +86,8 @@ Each target gets `tier` 1 or 2, a `why` list, and the evidence behind it. A tier
 | `active` | A file in the project was written within the idle period. |
 | `unknown-age` | No file was seen anywhere in the project, so its age is unknown. |
 | `incomplete-evidence` | Part of the target or the project was not read. |
+| `kept-by-policy` | A `.cleandrive.toml` keeps it ([policy.md](policy.md)). |
+| `policy-unreadable` | A `.cleandrive.toml` above it cannot be read, so it is kept. |
 
 Manifests that count, compared without regard to letter case:
 

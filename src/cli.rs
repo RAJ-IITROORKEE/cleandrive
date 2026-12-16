@@ -16,8 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, caches, diff, duplicates, guard, history, mcp, plan, removal, report, repos, scope,
-    survey, toolchains, virtualdisks, volume, walk,
+    agents, caches, diff, duplicates, guard, history, mcp, plan, policy, removal, report, repos,
+    scope, survey, toolchains, virtualdisks, volume, walk,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -45,6 +45,7 @@ Usage:
   cleandrive schedule --json [options]
   cleandrive guard --json [--drive D]... [--min-free-gb N] [--min-free-percent P]
   cleandrive guard --hook warn|block [options]
+  cleandrive policy --json [<folder>] [--check-budgets] [--max-seconds N]
   cleandrive mcp [--allow FOLDER]... [--allow-removal]
   cleandrive --version
   cleandrive --help
@@ -241,6 +242,18 @@ guard
                       exit 0. For PreToolUse hooks. In hook mode an argument
                       error exits 1, so a mistake never blocks the agent.
 
+policy
+  Shows the policy in force for <folder> (default: the current folder): the
+  user's %USERPROFILE%\\.cleandrive.toml and the nearest .cleandrive.toml at
+  or above the folder. With --check-budgets, also measures every folder that
+  has a size budget and exits 4 when one is over.
+
+  A policy file may set inactive_days, stale_days, keep = [folders],
+  ignore = [folders] and a [budgets] table. Scans use its periods unless an
+  option is given; a folder it keeps is never tier 1 and never planned; a
+  folder it ignores is not searched by dev scan, projects, plan and repos.
+  A policy file that cannot be read stops those scans with the file and line.
+
 mcp
   Serves the commands above as tools of a Model Context Protocol server on
   stdin and stdout, for agents that call tools instead of a shell.
@@ -272,8 +285,8 @@ Exit status
   3  The folder was refused: missing, not a folder, a link, protected, or not
      on a local drive. For diff: a report could not be read or compared.
      For plan: a folder named with --include is not a leftover of the scan.
-  4  guard: a drive has less free space than required. The report is still
-     written.
+  4  guard: a drive has less free space than required. policy: a folder is
+     over its budget. The report is still written.
 
 Apart from a report named with --save and the files snapshot adds to its
 history folder, only apply, restore and schedule change anything, and only
@@ -638,6 +651,7 @@ enum Request {
     Trend(TrendArguments),
     Schedule(ScheduleArguments),
     Guard(GuardArguments),
+    Policy(PolicyArguments),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -681,6 +695,12 @@ struct GuardArguments {
     rule: guard::Rule,
     history: Option<OsString>,
     hook: Option<HookMode>,
+}
+
+struct PolicyArguments {
+    folder: Option<OsString>,
+    check_budgets: bool,
+    max_seconds: Option<u64>,
 }
 
 struct ScheduleArguments {
@@ -772,6 +792,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Trend(arguments)) => trend(&arguments),
         Ok(Request::Schedule(arguments)) => schedule(&arguments),
         Ok(Request::Guard(arguments)) => run_guard(&arguments),
+        Ok(Request::Policy(arguments)) => show_policy(&arguments, started),
         // A mistake in a hook's command must not block the agent's tools.
         Err(reason) if is_hook(arguments) => {
             Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}"))
@@ -823,6 +844,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("trend"), ..] => parse_trend(&arguments[1..]).map(Request::Trend),
         [Some("schedule"), ..] => parse_schedule(&arguments[1..]).map(Request::Schedule),
         [Some("guard"), ..] => parse_guard(&arguments[1..]).map(Request::Guard),
+        [Some("policy"), ..] => parse_policy(&arguments[1..]).map(Request::Policy),
         _ => Err("unsupported arguments"),
     }
 }
@@ -1363,6 +1385,44 @@ fn drive_letter(argument: &OsString) -> Option<u8> {
         .then(|| letter.to_ascii_uppercase())
 }
 
+fn parse_policy(arguments: &[OsString]) -> Result<PolicyArguments, &'static str> {
+    let mut parsed = PolicyArguments {
+        folder: None,
+        check_budgets: false,
+        max_seconds: None,
+    };
+    let (mut json, mut options_ended) = (false, false);
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        let option = argument
+            .to_str()
+            .filter(|text| !options_ended && text.starts_with('-'));
+        match option {
+            None => {
+                if parsed.folder.replace(argument.clone()).is_some() {
+                    return Err("policy takes at most one folder");
+                }
+            }
+            Some("--") => options_ended = true,
+            Some("--json") if !json => json = true,
+            Some("--check-budgets") if !parsed.check_budgets => parsed.check_budgets = true,
+            Some("--max-seconds") if parsed.max_seconds.is_none() => {
+                parsed.max_seconds = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, MAX_SECONDS.min, MAX_SECONDS.max))
+                        .ok_or(MAX_SECONDS.problem)?,
+                );
+            }
+            Some(_) => return Err("unknown or repeated option for policy"),
+        }
+    }
+    if !json {
+        return Err("policy needs --json; it is the only output format in this preview");
+    }
+    Ok(parsed)
+}
+
 /// Reads an option's value: decimal digits only, within the range.
 fn whole_number(argument: &OsString, min: u64, max: u64) -> Option<u64> {
     let text = argument.to_str()?;
@@ -1414,37 +1474,56 @@ fn accepted_root(given: &Given) -> Result<(PathBuf, String), Answer> {
     Ok((root, text))
 }
 
+/// The policy for a scan of `root`, or the answer that says why its files
+/// cannot be used.
+fn policy_for(root: &Path) -> Result<policy::Settings, Answer> {
+    policy::settings(Some(root)).map_err(|reason| {
+        Answer::failure(
+            EXIT_USAGE,
+            format!("error: a policy file cannot be used: {reason}"),
+        )
+    })
+}
+
 fn dev_scan(given: &Given) -> Answer {
     let (root, root_text) = match accepted_root(given) {
         Ok(accepted) => accepted,
         Err(refusal) => return refusal,
     };
+    let rules = match policy_for(&root) {
+        Ok(rules) => rules,
+        Err(answer) => return answer,
+    };
+    let keeper = std::sync::Arc::new(rules.keeper());
     let limits = Limits {
         max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
         max_entries: given.max_entries(),
         workers: given.workers(),
         deadline: given.deadline(),
         every_project: false,
+        ignore: rules.ignore.clone(),
     };
     let clock = Clock {
         as_of_unix: given.as_of_unix(),
-        inactive_days: given.value(&INACTIVE_DAYS, DEFAULT_INACTIVE_DAYS),
+        inactive_days: given.value(
+            &INACTIVE_DAYS,
+            rules.inactive_days.unwrap_or(DEFAULT_INACTIVE_DAYS),
+        ),
+        keeper: Some(keeper.clone()),
     };
     let top = given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS);
 
     let inside_repository = scope::is_inside_repository(&root);
     let outcome = walk::scan(&root, inside_repository, &limits);
-    finish(
-        given,
-        report::dev_scan(
-            &root_text,
-            &limits,
-            given.max_seconds(),
-            &clock,
-            top,
-            outcome,
-        ),
-    )
+    let document = report::dev_scan(
+        &root_text,
+        &limits,
+        given.max_seconds(),
+        &clock,
+        top,
+        outcome,
+    );
+    finish(given, policy::annotate(document, &rules, Some(&keeper)))
 }
 
 fn projects(given: &Given) -> Answer {
@@ -1452,16 +1531,26 @@ fn projects(given: &Given) -> Answer {
         Ok(accepted) => accepted,
         Err(refusal) => return refusal,
     };
+    let rules = match policy_for(&root) {
+        Ok(rules) => rules,
+        Err(answer) => return answer,
+    };
+    let keeper = std::sync::Arc::new(rules.keeper());
     let limits = Limits {
         max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
         max_entries: given.max_entries(),
         workers: given.workers(),
         deadline: given.deadline(),
         every_project: true,
+        ignore: rules.ignore.clone(),
     };
     let clock = Clock {
         as_of_unix: given.as_of_unix(),
-        inactive_days: given.value(&INACTIVE_DAYS, DEFAULT_INACTIVE_DAYS),
+        inactive_days: given.value(
+            &INACTIVE_DAYS,
+            rules.inactive_days.unwrap_or(DEFAULT_INACTIVE_DAYS),
+        ),
+        keeper: Some(keeper.clone()),
     };
     let settings = report::ProjectSettings {
         top: given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS),
@@ -1470,10 +1559,8 @@ fn projects(given: &Given) -> Answer {
 
     let inside_repository = scope::is_inside_repository(&root);
     let outcome = walk::scan(&root, inside_repository, &limits);
-    finish(
-        given,
-        report::projects(&root_text, &limits, &settings, &clock, &outcome),
-    )
+    let document = report::projects(&root_text, &limits, &settings, &clock, &outcome);
+    finish(given, policy::annotate(document, &rules, Some(&keeper)))
 }
 
 fn make_plan(given: &Given) -> Answer {
@@ -1481,16 +1568,26 @@ fn make_plan(given: &Given) -> Answer {
         Ok(accepted) => accepted,
         Err(refusal) => return refusal,
     };
+    let rules = match policy_for(&root) {
+        Ok(rules) => rules,
+        Err(answer) => return answer,
+    };
+    let keeper = std::sync::Arc::new(rules.keeper());
     let limits = Limits {
         max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
         max_entries: given.max_entries(),
         workers: given.workers(),
         deadline: given.deadline(),
         every_project: false,
+        ignore: rules.ignore.clone(),
     };
     let clock = Clock {
         as_of_unix: given.as_of_unix(),
-        inactive_days: given.value(&INACTIVE_DAYS, DEFAULT_INACTIVE_DAYS),
+        inactive_days: given.value(
+            &INACTIVE_DAYS,
+            rules.inactive_days.unwrap_or(DEFAULT_INACTIVE_DAYS),
+        ),
+        keeper: Some(keeper.clone()),
     };
     let settings = report::PlanSettings {
         top: given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS),
@@ -1517,10 +1614,10 @@ fn make_plan(given: &Given) -> Answer {
     let inside_repository = scope::is_inside_repository(&root);
     let outcome = walk::scan(&root, inside_repository, &limits);
     match plan::build(&outcome, &clock, &named, settings.top) {
-        Ok(items) => finish(
-            given,
-            report::plan(&root_text, &limits, &settings, &clock, &outcome, &items),
-        ),
+        Ok(items) => {
+            let document = report::plan(&root_text, &limits, &settings, &clock, &outcome, &items);
+            finish(given, policy::annotate(document, &rules, Some(&keeper)))
+        }
         Err(refusal) => refused(refusal.reason()),
     }
 }
@@ -1530,6 +1627,10 @@ fn list_repos(given: &Given) -> Answer {
         Ok(accepted) => accepted,
         Err(refusal) => return refusal,
     };
+    let rules = match policy_for(&root) {
+        Ok(rules) => rules,
+        Err(answer) => return answer,
+    };
     let deadline = given.deadline();
     let limits = Limits {
         max_depth: u32::try_from(given.value(&DEPTH, DEFAULT_DEPTH)).unwrap_or(u32::MAX),
@@ -1537,6 +1638,7 @@ fn list_repos(given: &Given) -> Answer {
         workers: given.workers(),
         deadline,
         every_project: true,
+        ignore: rules.ignore.clone(),
     };
     let settings = report::ProjectSettings {
         top: given.value(&TOP_TARGETS, DEFAULT_TOP_TARGETS),
@@ -1556,17 +1658,15 @@ fn list_repos(given: &Given) -> Answer {
         }
         states.push(repos::inspect(&project.path, deadline));
     }
-    finish(
-        given,
-        report::repos(
-            &root_text,
-            &settings,
-            given.as_of_unix(),
-            &outcome,
-            &mut states,
-            out_of_time,
-        ),
-    )
+    let document = report::repos(
+        &root_text,
+        &settings,
+        given.as_of_unix(),
+        &outcome,
+        &mut states,
+        out_of_time,
+    );
+    finish(given, policy::annotate(document, &rules, None))
 }
 
 fn measure_caches(given: &Given) -> Answer {
@@ -1619,8 +1719,12 @@ fn usage(given: &Given) -> Answer {
         Ok(accepted) => accepted,
         Err(refusal) => return refusal,
     };
+    let rules = match policy_for(&root) {
+        Ok(rules) => rules,
+        Err(answer) => return answer,
+    };
     let settings = report::UsageSettings {
-        stale_days: given.value(&STALE_DAYS, DEFAULT_STALE_DAYS),
+        stale_days: given.value(&STALE_DAYS, rules.stale_days.unwrap_or(DEFAULT_STALE_DAYS)),
         as_of_unix: given.as_of_unix(),
         top: given.value(&TOP_ROWS, DEFAULT_TOP_ROWS),
         folder_depth: u32::try_from(given.value(&FOLDER_DEPTH, DEFAULT_FOLDER_DEPTH))
@@ -1639,7 +1743,8 @@ fn usage(given: &Given) -> Answer {
     };
 
     let survey = survey::run(&root, &options);
-    finish(given, report::usage(&root_text, &settings, &survey))
+    let document = report::usage(&root_text, &settings, &survey);
+    finish(given, policy::annotate(document, &rules, None))
 }
 
 fn find_duplicates(given: &Given) -> Answer {
@@ -2022,6 +2127,87 @@ fn run_guard(arguments: &GuardArguments) -> Answer {
             Some(line) => Answer::failure(EXIT_HOOK_BLOCK, line),
             None => Answer::report(String::new()),
         },
+    }
+}
+
+fn show_policy(arguments: &PolicyArguments, started: Instant) -> Answer {
+    let folder = match &arguments.folder {
+        Some(folder) => match scope::resolve_root(folder) {
+            Ok(folder) => folder,
+            Err(refusal) => {
+                return Answer::failure(
+                    EXIT_FOLDER_REFUSED,
+                    format!("error: folder refused: {}", refusal.reason()),
+                );
+            }
+        },
+        None => match std::env::current_dir() {
+            Ok(folder) => folder,
+            Err(_) => {
+                return Answer::failure(
+                    EXIT_USAGE,
+                    "error: the current folder is not known; name one".to_string(),
+                );
+            }
+        },
+    };
+    let rules = match policy::settings(Some(&folder)) {
+        Ok(rules) => rules,
+        Err(reason) => {
+            return Answer {
+                status: EXIT_FOLDER_REFUSED,
+                stdout: policy::invalid_report(&folder, &reason),
+                stderr: String::new(),
+            };
+        }
+    };
+    let deadline = arguments
+        .max_seconds
+        .map_or_else(Deadline::none, |seconds| Deadline::after(started, seconds));
+    let checks: Vec<policy::BudgetCheck> = rules
+        .budgets
+        .iter()
+        .map(|budget| {
+            if !arguments.check_budgets {
+                return None;
+            }
+            Some(match scope::resolve_root(budget.folder.as_os_str()) {
+                Err(refusal) => Err(refusal.reason().to_string()),
+                Ok(root) => {
+                    let options = survey::Options {
+                        max_entries: DEFAULT_MAX_ENTRIES,
+                        workers: default_workers(),
+                        deadline,
+                        folder_depth: 0,
+                        top: 0,
+                        stale_before: 0,
+                        candidate_min_size: None,
+                    };
+                    let measured = survey::run(&root, &options);
+                    let tally = &measured.tally;
+                    Ok(policy::Measured {
+                        bytes: measured.folders[0].bytes,
+                        complete: tally.access_denied + tally.disappeared + tally.other_errors == 0
+                            && tally.unvisited_directories == 0
+                            && !measured.entry_limit_reached
+                            && !measured.time_limit_reached,
+                    })
+                }
+            })
+        })
+        .collect();
+    let over = checks.iter().zip(&rules.budgets).any(
+        |(check, budget)| matches!(check, Some(Ok(measured)) if measured.bytes > budget.bytes),
+    );
+    Answer {
+        status: if over { EXIT_LOW_SPACE } else { EXIT_OK },
+        stdout: policy::report(
+            &folder,
+            &rules,
+            &checks,
+            (DEFAULT_INACTIVE_DAYS, DEFAULT_STALE_DAYS),
+        ),
+        stderr: String::new(),
     }
 }
 

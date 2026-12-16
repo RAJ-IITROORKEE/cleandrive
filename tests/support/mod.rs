@@ -326,6 +326,14 @@ where
 }
 
 fn run(command: &mut Command) -> Run {
+    // The user's own policy file must not change what a test sees; a test
+    // that wants one sets this itself.
+    if !command
+        .get_envs()
+        .any(|(name, _)| name == "CLEANDRIVE_USER_POLICY")
+    {
+        command.env("CLEANDRIVE_USER_POLICY", "");
+    }
     let output = command
         .output()
         .expect("the cleandrive binary should start");

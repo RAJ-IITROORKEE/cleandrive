@@ -62,6 +62,8 @@ pub enum Refusal {
     Incomplete,
     /// A named leftover could not be identified on disk.
     Unidentified,
+    /// A named leftover is kept by a policy.
+    Kept,
 }
 
 impl Refusal {
@@ -75,6 +77,10 @@ impl Refusal {
             }
             Refusal::Unidentified => {
                 "a folder named with --include could not be identified on disk"
+            }
+            Refusal::Kept => {
+                "a folder named with --include is kept by a policy file (.cleandrive.toml), \
+                 so it cannot be planned"
             }
         }
     }
@@ -112,6 +118,14 @@ pub fn build<'a>(
         let named = is_named(target);
         if named && !target.complete {
             return Err(Refusal::Incomplete);
+        }
+        if named
+            && verdict
+                .why
+                .iter()
+                .any(|why| matches!(*why, "kept-by-policy" | "policy-unreadable"))
+        {
+            return Err(Refusal::Kept);
         }
         if named || verdict.tier == 1 {
             candidates.push((target, verdict, named));

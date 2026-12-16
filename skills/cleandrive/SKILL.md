@@ -44,10 +44,11 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
 | Whether there is room before you write something large yourself (an install, a build, a download) | `guard --json` on the drive you will write to | one line: free, required, ok; if not ok, stop and tell the user |
 | To stop agents from filling the disk | `guard`, set up as a hook by the user | point to the hook settings in docs/guard.md; never edit the user's agent settings yourself unless asked |
+| To always keep a folder, never search one, change the idle period, or set a size budget | `policy` to show what is in force; the user edits `.cleandrive.toml` | show the exact lines to add (see docs/policy.md); write the file only when the user asks you to |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff`, `snapshot`, `trend`, `guard` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -157,6 +158,7 @@ From `by_rule`, largest first. This covers every folder found, including those s
 | Protected locations not searched | `pruned.protected` | Windows, installed software, tool folders |
 | Version-control folders not entered | `pruned.version_control` | `.git`, `.svn`, `.hg` |
 | Links not followed | `pruned.links` | |
+| Ignored by policy | `pruned.ignored_by_policy` | named in a `.cleandrive.toml` `ignore` list |
 | Cloud-only files not read | `pruned.not_local` | |
 | Folders that could not be read | sum of `errors` | list the paths in `error_samples` under the table |
 
@@ -177,6 +179,7 @@ The suggestion is yours to write, but it must start with one of these labels and
 | Label | Use it when | Then say |
 | --- | --- | --- |
 | **Remove candidate** | `tier` is 1 | How it comes back, for example "restore with `npm install`". Tier 1 only. |
+| **Keep** | `why` has `kept-by-policy` or `policy-unreadable` | Kept by the policy file; name it from the report's `policy.files`. This label wins over every other. |
 | **Re-scan** | `why` has `incomplete-evidence` | Part of it could not be read; check it by hand or scan again. |
 | **Keep** | `why` has `active` | The project was written to recently; give the idle days. |
 | **Archive candidate** | rule is `stale-clone` and none of the above | It looks like an old copy; if it is still wanted, compressing it into an archive would save space. |
@@ -561,6 +564,10 @@ One table per entry of `folders` that has `changes`: its `root`, `days_between`,
 Say how much history there is (`snapshots.first_as_of_unix` to `last_as_of_unix`) and that a fit over few snapshots or few days is rough. For a drive that is `filling`, name the growing folders and offer `usage` or `dev scan` on them. With no snapshots or `too_little_history`, offer `snapshot` now and `schedule` for later.
 
 `schedule` creates a Windows scheduled task. Run it without `--confirm` first, show the user `task_command` and `settings`, and add `--confirm` only after they agree. It is not an MCP tool; on MCP, give the user the command to run.
+
+## Policy
+
+A report with a `policy` member was shaped by `.cleandrive.toml` files: say which files in the scan summary, and list its `warnings`. A leftover whose `why` holds `kept-by-policy` or `policy-unreadable` stays tier 2 whatever else is true; write **Keep** as its suggestion, with "kept by the policy". When the user says a folder must always be kept, or never searched, offer the line for their `.cleandrive.toml` instead of remembering it yourself.
 
 ## When a guard says space is low
 

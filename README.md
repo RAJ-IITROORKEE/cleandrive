@@ -31,6 +31,7 @@ CleanDrive answers these questions, and stops there:
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
 | How fast is each drive filling, and when will it run out? | `cleandrive snapshot` (or `schedule`), then `cleandrive trend` |
 | Can my agent stop before the disk fills up mid-task? | `cleandrive guard`, as an agent hook |
+| Can I tell it what to keep, what to skip, and how big a folder may get? | a `.cleandrive.toml` policy file; `cleandrive policy` |
 | Exactly which folders could go, for me to decide on? | `cleandrive plan` |
 
 It reports and does not decide. Nothing is ever deleted: the folders you approve from a plan are moved to the Recycle Bin, after each one is checked again, and can be put back.
@@ -98,6 +99,7 @@ cleandrive snapshot --json --folder D:/           # record free space (and D:'s 
 cleandrive trend --json                           # how fast each drive fills, days until low and full
 cleandrive schedule --json --every day            # dry run; add --confirm to snapshot daily, no window
 cleandrive guard --hook block --min-free-gb 2     # for an agent hook: exit 2 and a reason when space is low
+cleandrive policy --json --check-budgets          # the .cleandrive.toml in force, and folders over budget
 cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 cleandrive usage D:/ --json --max-seconds 90      # stop after 90 seconds with what was seen
 ```
@@ -173,6 +175,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 **`snapshot`, `trend` and `schedule`** follow a drive over time. `snapshot` records free space per drive, and a usage report of any folder you name, as small files in a history folder; `trend` fits how fast each drive fills and says in how many days it would run low and run out, and what grew in each followed folder; `schedule` creates a Windows task that takes a snapshot every day or week, without elevation and without a window. See [docs/history.md](docs/history.md).
 
 **`guard`** checks free space in about 40 ms and answers with an exit status agent hooks understand: in Claude Code or Codex, `--hook warn` puts a warning into the session when space is low or about to be, and `--hook block` refuses a shell command, with the reason the model reads, once less than the threshold is left. See [docs/guard.md](docs/guard.md) for the hook settings.
+
+**Policy files** (`.cleandrive.toml`, in your profile or in any folder) set the idle and stale periods, keep folders out of tier 1, plans and `apply`, keep folders out of the leftover scans, and give folders size budgets. A policy can only make CleanDrive more careful; a file it cannot read stops the scan instead of being skipped. See [docs/policy.md](docs/policy.md).
 
 **`repos`** reads every Git repository and worktree below a folder straight from `.git`, without Git and without writing anything: staged, changed, deleted and untracked files, stashes, whether the last commit is known to the remote, and worktrees whose folder is gone. On 105 real repositories its counts matched `git status`, apart from four explained cases. See [docs/repos.md](docs/repos.md).
 
@@ -314,6 +318,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |
 | [docs/history.md](docs/history.md) | `snapshot`, `trend` and `schedule`: free space over time, fill rate, the scheduled task |
 | [docs/guard.md](docs/guard.md) | `guard`: thresholds, hook modes, Claude Code and Codex settings |
+| [docs/policy.md](docs/policy.md) | `.cleandrive.toml`: keep, ignore, periods, budgets; `cleandrive policy` |
 | [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the tools, limiting it to folders, protocol details |
 | [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The runs on real drives: numbers, checks, and what they found wrong |
 | [docs/research.md](docs/research.md) | Design research: prior tools, Windows scanning, agent safety |

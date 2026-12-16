@@ -54,6 +54,8 @@ pub struct Limits {
     /// Also keep a record for a project that holds no target, so that a
     /// report can list every project. The search itself is the same.
     pub every_project: bool,
+    /// Folders a policy keeps out of the scan: counted, never entered.
+    pub ignore: Vec<crate::policy::Pattern>,
 }
 
 pub struct Target {
@@ -141,6 +143,8 @@ pub struct Tally {
     pub protected: u64,
     /// Folders below the depth limit that were therefore not searched.
     pub beyond_depth: u64,
+    /// Folders a policy's `ignore` names: counted, never entered.
+    pub ignored_by_policy: u64,
     pub access_denied: u64,
     /// Entries that vanished between being listed and being read.
     pub disappeared: u64,
@@ -220,6 +224,7 @@ impl Tally {
         self.version_control += other.version_control;
         self.protected += other.protected;
         self.beyond_depth += other.beyond_depth;
+        self.ignored_by_policy += other.ignored_by_policy;
         self.access_denied += other.access_denied;
         self.disappeared += other.disappeared;
         self.other_errors += other.other_errors;
@@ -524,6 +529,10 @@ impl Shared<'_> {
                         repository = repository.or(Some(kind));
                     } else if name.is_some_and(|name| rules::is_protected_child(place, name)) {
                         tally.protected += 1;
+                    } else if !self.limits.ignore.is_empty()
+                        && crate::policy::matches_any(&self.limits.ignore, &entry.path())
+                    {
+                        tally.ignored_by_policy += 1;
                     } else if let Some(rule) = name.and_then(rules::match_directory) {
                         matched.push((entry.path(), rule));
                     } else if search.depth < self.limits.max_depth {

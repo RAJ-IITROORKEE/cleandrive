@@ -302,6 +302,8 @@ pub fn dev_scan(
     json.number(tally.protected);
     json.raw(",\"beyond_depth\":");
     json.number(tally.beyond_depth);
+    json.raw(",\"ignored_by_policy\":");
+    json.number(tally.ignored_by_policy);
     json.raw("},\n\"errors\":{\"access_denied\":");
     json.number(tally.access_denied);
     json.raw(",\"disappeared\":");
@@ -1071,6 +1073,8 @@ pub fn projects(
     json.number(tally.protected);
     json.raw(",\"beyond_depth\":");
     json.number(tally.beyond_depth);
+    json.raw(",\"ignored_by_policy\":");
+    json.number(tally.ignored_by_policy);
     json.raw("},\n");
     json.errors(tally, unrepresentable);
     json.raw(",\n\"entry_limit_reached\":");
@@ -1216,6 +1220,8 @@ pub fn plan(
     json.number(tally.protected);
     json.raw(",\"beyond_depth\":");
     json.number(tally.beyond_depth);
+    json.raw(",\"ignored_by_policy\":");
+    json.number(tally.ignored_by_policy);
     json.raw("},\n");
     json.errors(tally, 0);
     json.raw(",\n\"entry_limit_reached\":");

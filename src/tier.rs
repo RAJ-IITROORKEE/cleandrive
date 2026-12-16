@@ -8,8 +8,9 @@
 //! - no file in the target's project was written for the idle period;
 //! - the target and everything the evidence rests on was fully read.
 //!
-//! Everything else is tier 2, with the reasons that kept it there. A tier is
-//! a review priority. It is never permission to delete.
+//! Everything else is tier 2, with the reasons that kept it there. A target
+//! that a policy keeps is always tier 2. A tier is a review priority. It is
+//! never permission to delete.
 
 use crate::rules::{Category, Rule};
 use crate::walk::{Project, Target};
@@ -25,6 +26,8 @@ pub struct Clock {
     pub as_of_unix: u64,
     /// A project counts as idle when nothing in it was written for this long.
     pub inactive_days: u64,
+    /// Keeps leftovers that a policy names out of tier 1.
+    pub keeper: Option<std::sync::Arc<crate::policy::Keeper>>,
 }
 
 pub struct Verdict {
@@ -64,6 +67,13 @@ pub fn judge(target: &Target, project: &Project, clock: &Clock) -> Verdict {
     }
     if !target.complete || !project.evidence_complete {
         blockers.push("incomplete-evidence");
+    }
+    if let Some(kept) = clock
+        .keeper
+        .as_ref()
+        .and_then(|keeper| keeper.keeps(&target.path))
+    {
+        blockers.push(kept.code());
     }
 
     if blockers.is_empty() {
