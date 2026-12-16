@@ -26,11 +26,11 @@ fn version_is_one_stdout_line_and_nothing_on_stderr() {
 }
 
 #[test]
-fn help_goes_to_stdout_and_states_that_nothing_is_deleted() {
+fn help_goes_to_stdout_and_states_that_nothing_is_ever_deleted() {
     let output = cleandrive(&["--help"]);
 
     assert_eq!(output.status.code(), Some(0));
-    assert!(stdout_text(&output).contains("never deletes or changes files"));
+    assert!(stdout_text(&output).contains("Nothing is ever deleted."));
     assert!(output.stderr.is_empty());
 }
 

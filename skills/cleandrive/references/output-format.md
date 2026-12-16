@@ -308,7 +308,7 @@ Things to notice:
 
 - The `#` column is the item's own number from the plan.
 - There is no Suggestion column and no label: a plan is a list to decide on.
-- The reply removes nothing, offers no delete command, and ends by asking which numbers the user approves.
+- The reply removes nothing, offers no delete command, and ends by asking which numbers the user approves. Only after that answer, and a dry run, would `apply` move anything.
 
 # Removal plan for `C:\work\projects`
 
@@ -321,7 +321,7 @@ Things to notice:
 | Plan id | `e3f2284d3835` |
 | Items | 4, 20.8 MB |
 | Of which you named | 0 |
-| Removed | Nothing. This version of CleanDrive cannot remove anything |
+| Removed | Nothing yet |
 
 ## 2. Items
 
@@ -343,10 +343,9 @@ Things to notice:
 
 ## 4. What happens next
 
-- Nothing was removed. This version of CleanDrive has no command that removes, and I will not remove anything myself.
+- Nothing was removed yet, and nothing will be until you name the item numbers.
 - Tier 1 is a review priority, not proof. The sizes are logical sizes, and the plan describes the folders as they were when it was made.
-- If you want a folder gone now, you can remove it yourself in File Explorer, which sends it to the Recycle Bin.
-- I can save this plan to a file you choose, outside the scanned folder.
+- I saved the plan to `C:/Users/me/cleandrive-plan.json`. The items you approve are moved to the Recycle Bin, where you can restore them, after a dry run that you see first.
 
 Which item numbers (1 to 4) do you approve, and should any tier 2 folder be added by name?
 

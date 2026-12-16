@@ -61,6 +61,12 @@ enum Kind {
     },
     /// A list of folders, each passed with this option.
     Folders { option: &'static str },
+    /// A path passed with this option.
+    PathOption { option: &'static str },
+    /// Text passed with this option.
+    Text { option: &'static str },
+    /// A yes or no; yes passes this option.
+    Switch { option: &'static str },
     /// One of the reports that `save_report` can save.
     Report,
 }
@@ -80,8 +86,11 @@ struct Tool {
     /// which takes them from its `report` argument.
     command: &'static [&'static str],
     parameters: &'static [Parameter],
-    /// False only for the tool that writes a report file.
+    /// False for the tools that write or move anything.
     read_only: bool,
+    /// True for the tools that move folders. They exist only on a server
+    /// started with `--allow-removal`.
+    removal: bool,
 }
 
 const fn required(name: &'static str, kind: Kind, description: &'static str) -> Parameter {
@@ -118,7 +127,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 9] = [
+static TOOLS: [Tool; 11] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -127,6 +136,7 @@ static TOOLS: [Tool; 9] = [
         command: &["volumes"],
         parameters: &[],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "usage",
@@ -155,6 +165,7 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "dev_scan",
@@ -179,6 +190,7 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "projects",
@@ -202,6 +214,7 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "plan",
@@ -235,6 +248,7 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "caches",
@@ -249,6 +263,7 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "duplicates",
@@ -274,6 +289,7 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "diff",
@@ -295,6 +311,7 @@ static TOOLS: [Tool; 9] = [
             optional("top", whole("--top", 0, 1_000_000), TOP),
         ],
         read_only: true,
+        removal: false,
     },
     Tool {
         name: "save_report",
@@ -323,6 +340,75 @@ static TOOLS: [Tool; 9] = [
             MAX_SECONDS,
         ],
         read_only: false,
+        removal: false,
+    },
+    Tool {
+        name: "apply",
+        title: "Move approved plan items to the Recycle Bin",
+        description: "Moves the plan items the user approved, by number, into the Recycle Bin \
+                      of their volume, where Explorer can restore them. Each folder is checked \
+                      again first and skipped if it changed or a program is using it. Without \
+                      confirm it is a dry run. Call it with confirm only after the user has \
+                      seen the plan in this conversation and named the item numbers.",
+        command: &["apply"],
+        parameters: &[
+            required(
+                "plan_file",
+                Kind::File,
+                "Absolute path of the plan saved with save_report (report plan).",
+            ),
+            required(
+                "plan_id",
+                Kind::Text {
+                    option: "--plan-id",
+                },
+                "The plan id the user saw, at least its first 12 characters.",
+            ),
+            required(
+                "items",
+                Kind::Text { option: "--items" },
+                "The item numbers the user approved, such as \"1,3,5-7\".",
+            ),
+            optional(
+                "confirm",
+                Kind::Switch {
+                    option: "--confirm",
+                },
+                "true to really move them. Without it nothing changes.",
+            ),
+            optional(
+                "holding",
+                Kind::PathOption {
+                    option: "--holding",
+                },
+                "Move them into this folder on the same drive instead of the Recycle Bin.",
+            ),
+        ],
+        read_only: false,
+        removal: true,
+    },
+    Tool {
+        name: "restore",
+        title: "Put back a folder that apply moved",
+        description: "Moves a folder back to where it was, by the number of its entry in the \
+                      removal log. Without confirm it only says whether it can.",
+        command: &["restore"],
+        parameters: &[
+            required(
+                "entry",
+                whole("--entry", 1, u64::MAX),
+                "The log entry of the move, as apply reported it.",
+            ),
+            optional(
+                "confirm",
+                Kind::Switch {
+                    option: "--confirm",
+                },
+                "true to really move it back.",
+            ),
+        ],
+        read_only: false,
+        removal: true,
     },
 ];
 
@@ -340,32 +426,45 @@ const SAVABLE: [(&str, &[&str], bool); 6] = [
 /// The folders a server was limited to with `--allow`. Empty means no
 /// limit. Each is absolute and lower-case, because Windows paths do not
 /// differ by letter case.
-pub struct Allowed(Vec<PathBuf>);
+pub struct Allowed {
+    folders: Vec<PathBuf>,
+    /// Whether the tools that move folders exist on this server.
+    removal: bool,
+}
 
 impl Allowed {
-    /// Reads the arguments after `mcp`: nothing, or `--allow FOLDER` any
-    /// number of times.
+    /// Reads the arguments after `mcp`: `--allow FOLDER` any number of
+    /// times, and `--allow-removal` once.
     pub fn parse(arguments: &[OsString]) -> Result<Self, &'static str> {
-        let mut folders = Vec::new();
+        let mut allowed = Allowed {
+            folders: Vec::new(),
+            removal: false,
+        };
         let mut remaining = arguments.iter();
         while let Some(argument) = remaining.next() {
+            if argument == "--allow-removal" && !allowed.removal {
+                allowed.removal = true;
+                continue;
+            }
             if argument != "--allow" {
-                return Err("mcp takes only --allow FOLDER, any number of times");
+                return Err(
+                    "mcp takes only --allow FOLDER, any number of times, and --allow-removal",
+                );
             }
             let folder = remaining
                 .next()
                 .and_then(|folder| normalized(Path::new(folder)))
                 .ok_or("--allow needs a folder")?;
-            folders.push(folder);
+            allowed.folders.push(folder);
         }
-        Ok(Allowed(folders))
+        Ok(allowed)
     }
 
     /// Whether a path given to a tool lies in an allowed folder.
     fn permits(&self, path: &str) -> bool {
-        self.0.is_empty()
+        self.folders.is_empty()
             || normalized(Path::new(path))
-                .is_some_and(|path| self.0.iter().any(|folder| path.starts_with(folder)))
+                .is_some_and(|path| self.folders.iter().any(|folder| path.starts_with(folder)))
     }
 }
 
@@ -475,7 +574,7 @@ fn answer(text: &str, allowed: &Allowed) -> Option<String> {
     Some(match method {
         "initialize" => success(id, &initialize(params)),
         "ping" => success(id, "{}"),
-        "tools/list" => success(id, &tool_list()),
+        "tools/list" => success(id, &tool_list(allowed)),
         "tools/call" => match call(params, allowed) {
             Ok(result) => success(id, &result),
             Err(reason) => failure(id, INVALID_PARAMS, reason),
@@ -530,10 +629,11 @@ fn initialize(params: Option<&Value>) -> String {
     result
 }
 
-fn tool_list() -> String {
+fn tool_list(allowed: &Allowed) -> String {
     let mut result = String::with_capacity(8 * 1024);
     result.push_str("{\"tools\":[");
-    for (index, tool) in TOOLS.iter().enumerate() {
+    let offered = TOOLS.iter().filter(|tool| allowed.removal || !tool.removal);
+    for (index, tool) in offered.enumerate() {
         if index > 0 {
             result.push(',');
         }
@@ -550,7 +650,10 @@ fn tool_list() -> String {
             }
             json::push_string(&mut result, parameter.name);
             match parameter.kind {
-                Kind::Folder | Kind::File => result.push_str(":{\"type\":\"string\""),
+                Kind::Folder | Kind::File | Kind::PathOption { .. } | Kind::Text { .. } => {
+                    result.push_str(":{\"type\":\"string\"");
+                }
+                Kind::Switch { .. } => result.push_str(":{\"type\":\"boolean\""),
                 Kind::Folders { .. } => {
                     result.push_str(":{\"type\":\"array\",\"items\":{\"type\":\"string\"}");
                 }
@@ -590,6 +693,8 @@ fn tool_list() -> String {
         json::push_string(&mut result, tool.title);
         result.push_str(if tool.read_only {
             ",\"readOnlyHint\":true,\"idempotentHint\":true"
+        } else if tool.removal {
+            ",\"readOnlyHint\":false,\"destructiveHint\":true,\"idempotentHint\":false"
         } else {
             ",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false"
         });
@@ -609,7 +714,7 @@ fn call(params: Option<&Value>, allowed: &Allowed) -> Result<String, &'static st
         .ok_or("The tool name is missing")?;
     let tool = TOOLS
         .iter()
-        .find(|tool| tool.name == name)
+        .find(|tool| tool.name == name && (allowed.removal || !tool.removal))
         .ok_or("Unknown tool")?;
     let no_arguments = Value::Object(Vec::new());
     let given = match params.and_then(|params| params.get("arguments")) {
@@ -686,7 +791,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
                 if !allowed.permits(text) {
                     return Err(OUTSIDE.to_string());
                 }
-                if tool.read_only || matches!(parameter.kind, Kind::Folder) {
+                if tool.name != "save_report" || matches!(parameter.kind, Kind::Folder) {
                     places.push(OsString::from(text));
                 } else {
                     save = Some(OsString::from(text));
@@ -711,6 +816,35 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
                     options.push(OsString::from(text));
                 }
             }
+            Kind::PathOption { option } => {
+                let text = value
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| format!("the argument {} must be a path", parameter.name))?;
+                if !allowed.permits(text) {
+                    return Err(OUTSIDE.to_string());
+                }
+                options.push(OsString::from(option));
+                options.push(OsString::from(text));
+            }
+            Kind::Text { option } => {
+                let text = value
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| format!("the argument {} must be text", parameter.name))?;
+                options.push(OsString::from(option));
+                options.push(OsString::from(text));
+            }
+            Kind::Switch { option } => match value {
+                Value::Bool(true) => options.push(OsString::from(option)),
+                Value::Bool(false) => {}
+                _ => {
+                    return Err(format!(
+                        "the argument {} must be true or false",
+                        parameter.name
+                    ));
+                }
+            },
             Kind::Report => {
                 let (_, words, folder) = value
                     .as_str()
@@ -729,7 +863,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
             }
         }
     }
-    if !tool.read_only {
+    if tool.name == "save_report" {
         if takes_folder && places.is_empty() {
             return Err("the argument folder is required for this report".to_string());
         }
@@ -746,7 +880,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
             .as_deref()
             .and_then(|profile| profile.to_str())
             .is_some_and(|profile| allowed.permits(profile));
-        if !allowed.0.is_empty() && !inside {
+        if !allowed.folders.is_empty() && !inside {
             return Err(
                 "this server is limited to certain folders, and the user profile is not inside one"
                     .to_string(),
@@ -755,9 +889,19 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
     }
 
     let mut words: Vec<OsString> = command.iter().map(OsString::from).collect();
-    let scans = !matches!(command.as_slice(), ["volumes"] | ["diff"]);
+    let scans = !matches!(
+        command.as_slice(),
+        ["volumes"] | ["diff"] | ["apply"] | ["restore"]
+    );
     words.push(OsString::from("--json"));
     words.extend(options);
+    if command.as_slice() == ["apply"] {
+        // Every item must lie in an allowed folder too, not only the plan.
+        for folder in &allowed.folders {
+            words.push(OsString::from("--within"));
+            words.push(folder.clone().into_os_string());
+        }
+    }
     if scans && !has_time_budget {
         words.push(OsString::from("--max-seconds"));
         words.push(OsString::from(DEFAULT_MAX_SECONDS));

@@ -1,9 +1,11 @@
 //! CleanDrive: read-only disk evidence for people and their agents.
 //!
-//! The Rust preview only reads: directory listings, volume facts and, for
-//! the duplicate search alone, file contents. It has no command that
-//! deletes, moves or changes anything. The one thing it can write is a new
-//! file for a report, when `--save` names it.
+//! Every command but two only reads: directory listings, volume facts and,
+//! for the duplicate search alone, file contents. `apply` and `restore`
+//! move approved folders into the Recycle Bin or a holding folder and back,
+//! and only when told to with `--confirm`. Nothing deletes anything. Besides
+//! those moves and their log, the one thing written is a report that
+//! `--save` names.
 //!
 //! Module owners:
 //! - `cli`: arguments, exit status, stdout and stderr.
@@ -23,6 +25,10 @@
 //! - `sha256`: the digest that proves two files are the same.
 //! - `plan`: which leftovers go into a removal plan. Making a plan removes
 //!   nothing.
+//! - `removal`: moving approved plan items into the Recycle Bin or a
+//!   holding folder, the log of moves, and putting them back.
+//! - `system`: the current user's identity and the programs holding files
+//!   open. Like `volume`, it calls Windows directly and may use `unsafe`.
 //! - `report`: the JSON documents.
 //! - `json`: reading JSON, for saved reports and for MCP requests.
 //! - `diff`: what changed between two saved reports.
@@ -44,11 +50,13 @@ mod json;
 mod manifest;
 mod mcp;
 mod plan;
+mod removal;
 mod report;
 mod rules;
 mod scope;
 mod sha256;
 mod survey;
+mod system;
 mod tier;
 mod volume;
 mod walk;

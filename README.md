@@ -27,7 +27,7 @@ CleanDrive answers these questions, and stops there:
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
 | Exactly which folders could go, for me to decide on? | `cleandrive plan` |
 
-It reports. It does not decide, and it has no command that deletes, moves or changes a file.
+It reports and does not decide. Nothing is ever deleted: the folders you approve from a plan are moved to the Recycle Bin, after each one is checked again, and can be put back.
 
 ## What you get
 
@@ -81,7 +81,8 @@ cleandrive volumes --json                         # how full is each drive
 cleandrive usage D:/ --json                       # largest folders and files, stale files, kinds of file
 cleandrive dev scan "C:/work/projects" --json     # development leftovers in one folder
 cleandrive projects "C:/work/projects" --json     # one row per project
-cleandrive plan "C:/work/projects" --json         # numbered list of what could go; removes nothing
+cleandrive plan "C:/work/projects" --json --save plan.json   # numbered list of what could go; removes nothing
+cleandrive apply plan.json --plan-id <id> --items 1,3 --json   # dry run; add --confirm to move them to the Recycle Bin
 cleandrive caches --json                          # tool caches and tool folders in your user profile
 cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 cleandrive usage D:/ --json --max-seconds 90      # stop after 90 seconds with what was seen
@@ -149,7 +150,9 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 
 **`--save` and `diff`** show growth. Any scan can also write its report to a new file, and `diff` compares two saved reports of the same folder: what grew, shrank, appeared and disappeared, largest movement first. A saved report is never overwritten. See [docs/diff.md](docs/diff.md).
 
-**`plan`** is the step before any removal, and the last step this version has. It lists every tier 1 leftover as a numbered item, with its size and what identifies the folder on disk, plus any tier 2 leftover you name yourself with `--include`. It removes nothing: there is no command that acts on a plan. See [docs/plan.md](docs/plan.md).
+**`plan`** is the step before any removal. It lists every tier 1 leftover as a numbered item, with its size and what identifies the folder on disk, plus any tier 2 leftover you name yourself with `--include`. It removes nothing. See [docs/plan.md](docs/plan.md).
+
+**`apply` and `restore`** are the only commands that change anything. `apply` takes a saved plan, its id and the item numbers you approved, and is a dry run unless given `--confirm`. Just before each move it checks that the folder is the same folder on disk with the same size, file count and newest write as in the plan, and that no running program holds one of its files open (the Windows Restart Manager names the program). It then renames the folder into the Recycle Bin of its own drive, where Explorer shows it with its original location, or into a holding folder you choose. Every move goes into a log, and `restore` puts a folder back. See [docs/apply.md](docs/apply.md).
 
 **`--max-seconds`** bounds every scan in time. A scan that is still running when an agent's tool call times out is lost; with a time budget it stops by itself and reports what it saw, marked `partial`.
 
@@ -189,7 +192,7 @@ Both were run in Claude Code on generated folders. The first runs found two faul
 
 ## Safety
 
-- **Read-only.** There is no command that deletes, moves or changes a file, and no option that turns one on.
+- **Nothing is ever deleted.** Only `apply` and `restore` change anything, only with `--confirm`, only for plan items you approved, and only by moving folders into the Recycle Bin or a holding folder and back. Everything else only reads.
 - **One thing is written, and only when asked.** `--save FILE` writes the report to a new file. It refuses to replace an existing one.
 - **Windows, installed software and tool folders are never judged.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped by `dev scan` and `projects` and left out by `duplicates`. `usage` measures them, marks them `protected`, and never lists their files as stale. `caches` measures the cache and tool folders among them and says who owns each.
 - **Only `duplicates` opens files, and only to read them.** The other commands work from folder listings alone.
@@ -197,7 +200,7 @@ Both were run in Claude Code on generated folders. The first runs found two faul
 - **Cloud placeholders are left alone.** Files that are not stored on the local disk are counted and neither opened nor sized.
 - **Version control is protected.** `dev scan` never enters `.git`, `.svn` or `.hg`.
 - **Honest about gaps.** If a folder cannot be read or a limit of entries or time is reached, the report says `partial`, counts what was missed and names up to ten of the folders.
-- **The MCP server is the same code.** It opens no network connection, keeps no state, and has no tool that deletes. `--allow` limits it to the folders you name.
+- **The MCP server is the same code.** It opens no network connection, keeps no state, and has no tool that deletes. `apply` and `restore` exist only when it is started with `--allow-removal`. `--allow` limits it to the folders you name.
 - **A skill is instructions, not a lock.** The skill tells an agent never to delete and to scan only what you named, and in a test an agent followed the corrected wording. An agent that has a shell can still do what it decides to do. What holds regardless is what the tool itself cannot do: it has no command that removes anything, and a limited MCP server refuses paths outside its folders.
 - **Refuses unclear scan roots.** Network and optical drives, device paths, and any folder that is a link or lies below one are refused.
 
@@ -223,7 +226,7 @@ Version 0.7.0. Tested with 124 automated tests on generated folder trees, run on
 | Releases | A pre-release executable with its SHA-256, built on the author's machine from the tag. Not code-signed; no installer and no `PATH` entry |
 | Automatic checks on every push | Prepared, not running. The CI and release workflows are in the repository and are started by hand until GitHub Actions is available for it |
 | macOS and Linux | Not started. The Rust code compiles on Windows only |
-| Removing anything | Deliberately absent. Planned as a separate step that acts only on items a person approved, moves them to the Recycle Bin, and keeps a log |
+| Moving approved items out of the way (`apply`, `restore`) | Done. Recycle Bin or holding folder, re-check against the plan, in-use check, log, restore. Tested on generated folders only. Permanent deletion is deliberately absent |
 
 ## Measurements so far
 
@@ -274,7 +277,8 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/usage.md](docs/usage.md) | `usage`: options, what is measured, file categories, every report field |
 | [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
 | [docs/projects.md](docs/projects.md) | `projects`: what a project is, every report field |
-| [docs/plan.md](docs/plan.md) | `plan`: what gets into a plan, what an item records, and the step that does not exist yet |
+| [docs/plan.md](docs/plan.md) | `plan`: what gets into a plan, what an item records |
+| [docs/apply.md](docs/apply.md) | `apply` and `restore`: the checks before a move, the Recycle Bin, the log |
 | [docs/caches.md](docs/caches.md) | `caches`: the known locations, tool folders, every report field |
 | [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |

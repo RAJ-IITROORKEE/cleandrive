@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
-use crate::{caches, diff, duplicates, mcp, plan, report, scope, survey, volume, walk};
+use crate::{caches, diff, duplicates, mcp, plan, removal, report, scope, survey, volume, walk};
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
 
@@ -31,7 +31,9 @@ Usage:
   cleandrive caches --json [options]
   cleandrive duplicates <folder> --json [options]
   cleandrive diff <older report> <newer report> --json [--top N]
-  cleandrive mcp [--allow FOLDER]...
+  cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
+  cleandrive restore --entry N --json [--confirm] [--log FILE]
+  cleandrive mcp [--allow FOLDER]... [--allow-removal]
   cleandrive --version
   cleandrive --help
 
@@ -117,6 +119,28 @@ diff
 
   --top N             List only the N largest changes. 0 lists all (default 30).
 
+apply
+  Moves approved folders of a saved plan out of the way. Without --confirm
+  it is a dry run that only says what would happen. Each folder is checked
+  again first: the same folder on disk, the same size, number of files and
+  newest write as in the plan, and no running program holding one of its
+  files open. A folder is never deleted: it is moved into the Recycle Bin of
+  its own volume, where Explorer can restore it, or into --holding.
+
+  --plan-id ID        Required. The plan id the person saw (at least its first
+                      12 characters).
+  --items LIST        Required. The approved item numbers, such as 1,3,5-7.
+  --confirm           Really move them. Without it nothing changes.
+  --holding FOLDER    Move them into this folder on the same drive instead of
+                      the Recycle Bin.
+  --log FILE          Append to this log instead of
+                      %LOCALAPPDATA%\\CleanDrive\\removals.jsonl.
+  --within FOLDER     Refuse items outside this folder. May be repeated.
+
+restore
+  Puts back a folder that apply moved, by the number of its log entry.
+  Without --confirm it only says whether it can.
+
 mcp
   Serves the commands above as tools of a Model Context Protocol server on
   stdin and stdout, for agents that call tools instead of a shell.
@@ -125,6 +149,8 @@ mcp
                       tool is given must lie inside it. May be given more than
                       once. Without it, any folder the commands accept can be
                       scanned.
+  --allow-removal     Also offer the apply and restore tools. Without it the
+                      server has no tool that moves anything.
 
 Options for usage, dev scan, projects, plan, caches and duplicates
   --json              Required. It is the only output format.
@@ -147,8 +173,9 @@ Exit status
      on a local drive. For diff: a report could not be read or compared.
      For plan: a folder named with --include is not a leftover of the scan.
 
-The only file this preview ever writes is the one named with --save.
-It never deletes or changes files.";
+Apart from a report named with --save, only apply and restore change
+anything, and only with --confirm: they move folders into the Recycle Bin or
+a holding folder and back, and append to their log. Nothing is ever deleted.";
 
 const EXIT_OK: u8 = 0;
 const EXIT_OUTPUT_FAILED: u8 = 1;
@@ -447,6 +474,25 @@ enum Request {
     Plan(Given),
     Caches(Given),
     Diff(Given),
+    Apply(ApplyArguments),
+    Restore(RestoreArguments),
+}
+
+/// The arguments of `apply`, which take text as well as numbers.
+struct ApplyArguments {
+    plan_file: OsString,
+    plan_id: String,
+    numbers: Vec<u64>,
+    confirm: bool,
+    holding: Option<OsString>,
+    log: Option<OsString>,
+    within: Vec<OsString>,
+}
+
+struct RestoreArguments {
+    entry: u64,
+    confirm: bool,
+    log: Option<OsString>,
 }
 
 /// What one command produced.
@@ -512,6 +558,8 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Plan(given)) => make_plan(&given),
         Ok(Request::Caches(given)) => measure_caches(&given),
         Ok(Request::Diff(given)) => compare_reports(&given),
+        Ok(Request::Apply(arguments)) => apply(&arguments),
+        Ok(Request::Restore(arguments)) => restore(&arguments),
         Err(reason) => Answer::failure(EXIT_USAGE, format!("error: {reason}\n\n{USAGE}")),
     }
 }
@@ -543,6 +591,8 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
             parse_command(&CACHES, &arguments[1..], started).map(Request::Caches)
         }
         [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
+        [Some("apply"), ..] => parse_apply(&arguments[1..]).map(Request::Apply),
+        [Some("restore"), ..] => parse_restore(&arguments[1..]).map(Request::Restore),
         _ => Err("unsupported arguments"),
     }
 }
@@ -624,6 +674,156 @@ fn parse_command(
         values,
         flags: command.flags,
         started,
+    })
+}
+
+fn parse_apply(arguments: &[OsString]) -> Result<ApplyArguments, &'static str> {
+    let mut plan_file: Option<OsString> = None;
+    let mut plan_id: Option<String> = None;
+    let mut numbers: Option<Vec<u64>> = None;
+    let (mut json, mut confirm) = (false, false);
+    let mut holding: Option<OsString> = None;
+    let mut log: Option<OsString> = None;
+    let mut within: Vec<OsString> = Vec::new();
+
+    let mut options_ended = false;
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        if options_ended {
+            if plan_file.replace(argument.clone()).is_some() {
+                return Err("apply takes exactly one plan file");
+            }
+            continue;
+        }
+        let mut value = |problem: &'static str| {
+            remaining
+                .next()
+                .filter(|value| !value.is_empty())
+                .cloned()
+                .ok_or(problem)
+        };
+        match argument.to_str() {
+            Some("--") => options_ended = true,
+            Some("--json") if !json => json = true,
+            Some("--confirm") if !confirm => confirm = true,
+            Some("--plan-id") if plan_id.is_none() => {
+                let text = value("--plan-id needs the plan id")?;
+                let text = text.to_str().unwrap_or_default().to_ascii_lowercase();
+                if text.len() < 12
+                    || text.len() > 64
+                    || !text.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err("--plan-id needs at least the first 12 characters of the plan id");
+                }
+                plan_id = Some(text);
+            }
+            Some("--items") if numbers.is_none() => {
+                let text = value("--items needs item numbers such as 1,3,5-7")?;
+                numbers = Some(
+                    item_numbers(text.to_str().unwrap_or_default())
+                        .ok_or("--items needs item numbers such as 1,3,5-7")?,
+                );
+            }
+            Some("--holding") if holding.is_none() => {
+                holding = Some(value("--holding needs a folder")?)
+            }
+            Some("--log") if log.is_none() => log = Some(value("--log needs a file")?),
+            Some("--within") => within.push(value("--within needs a folder")?),
+            Some(option) if option.starts_with('-') => {
+                return Err("unknown or repeated option for apply");
+            }
+            _ => {
+                if plan_file.replace(argument.clone()).is_some() {
+                    return Err("apply takes exactly one plan file");
+                }
+            }
+        }
+    }
+    let plan_file = plan_file.ok_or("apply needs the plan file that plan saved")?;
+    let plan_id = plan_id.ok_or("apply needs --plan-id: the plan id the person saw")?;
+    let numbers = numbers.ok_or("apply needs --items: the item numbers the person approved")?;
+    if !json {
+        return Err("apply needs --json; it is the only output format in this preview");
+    }
+    Ok(ApplyArguments {
+        plan_file,
+        plan_id,
+        numbers,
+        confirm,
+        holding,
+        log,
+        within,
+    })
+}
+
+/// Reads `1,3,5-7`. At most 10000 numbers, each from 1.
+fn item_numbers(text: &str) -> Option<Vec<u64>> {
+    let mut numbers = Vec::new();
+    for part in text.split(',') {
+        let number = |digits: &str| {
+            (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| digits.parse::<u64>().ok())
+                .flatten()
+                .filter(|number| *number >= 1)
+        };
+        match part.split_once('-') {
+            Some((first, last)) => {
+                let (first, last) = (number(first)?, number(last)?);
+                if last < first || last - first >= 10_000 {
+                    return None;
+                }
+                numbers.extend(first..=last);
+            }
+            None => numbers.push(number(part)?),
+        }
+        if numbers.len() > 10_000 {
+            return None;
+        }
+    }
+    Some(numbers)
+}
+
+fn parse_restore(arguments: &[OsString]) -> Result<RestoreArguments, &'static str> {
+    let mut entry: Option<u64> = None;
+    let (mut json, mut confirm) = (false, false);
+    let mut log: Option<OsString> = None;
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        match argument.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--confirm") if !confirm => confirm = true,
+            Some("--entry") if entry.is_none() => {
+                entry = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, 1, u64::MAX))
+                        .ok_or("--entry needs the number of a log entry")?,
+                );
+            }
+            Some("--log") if log.is_none() => {
+                log = Some(
+                    remaining
+                        .next()
+                        .filter(|value| !value.is_empty())
+                        .cloned()
+                        .ok_or("--log needs a file")?,
+                );
+            }
+            _ => {
+                return Err(
+                    "restore takes --entry N --json, and optionally --confirm and --log FILE",
+                );
+            }
+        }
+    }
+    let entry = entry.ok_or("restore needs --entry: the number of the log entry")?;
+    if !json {
+        return Err("restore needs --json; it is the only output format in this preview");
+    }
+    Ok(RestoreArguments {
+        entry,
+        confirm,
+        log,
     })
 }
 
@@ -888,6 +1088,92 @@ fn compare_reports(given: &Given) -> Answer {
         Err(reason) => Answer::failure(
             EXIT_FOLDER_REFUSED,
             format!("error: the reports cannot be compared: {reason}"),
+        ),
+    }
+}
+
+fn log_file(given: Option<&OsString>) -> Result<PathBuf, Answer> {
+    match given {
+        Some(file) => path::absolute(file).map_err(|_| {
+            Answer::failure(
+                EXIT_USAGE,
+                "error: --log needs a usable file name".to_string(),
+            )
+        }),
+        None => removal::default_log().ok_or_else(|| {
+            Answer::failure(
+                EXIT_USAGE,
+                "error: LOCALAPPDATA is not set; name a log with --log".to_string(),
+            )
+        }),
+    }
+}
+
+fn apply(arguments: &ApplyArguments) -> Answer {
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: nothing was moved: {reason}"),
+        )
+    };
+    let plan = match removal::read_plan(Path::new(&arguments.plan_file)) {
+        Ok(plan) => plan,
+        Err(reason) => return refused(reason),
+    };
+    if !plan.id.starts_with(&arguments.plan_id) {
+        return refused(
+            "--plan-id does not match the plan file; the person approved a different plan",
+        );
+    }
+    let destination = match &arguments.holding {
+        None => removal::Destination::RecycleBin,
+        Some(folder) => match scope::resolve_root(folder) {
+            Ok(folder) => removal::Destination::Holding(folder),
+            Err(refusal) => {
+                return refused(&format!(
+                    "the holding folder was refused: {}",
+                    refusal.reason()
+                ));
+            }
+        },
+    };
+    let log = match log_file(arguments.log.as_ref()) {
+        Ok(log) => log,
+        Err(answer) => return answer,
+    };
+    let within: Vec<PathBuf> = arguments
+        .within
+        .iter()
+        .filter_map(|folder| path::absolute(folder).ok())
+        .map(|folder| folder.components().collect())
+        .collect();
+    if within.len() != arguments.within.len() {
+        return refused("a folder given with --within cannot be used");
+    }
+    let request = removal::Request {
+        plan: &plan,
+        numbers: &arguments.numbers,
+        confirm: arguments.confirm,
+        destination,
+        log,
+        within: &within,
+    };
+    match removal::apply(&request) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => refused(reason),
+    }
+}
+
+fn restore(arguments: &RestoreArguments) -> Answer {
+    let log = match log_file(arguments.log.as_ref()) {
+        Ok(log) => log,
+        Err(answer) => return answer,
+    };
+    match removal::restore(&log, arguments.entry, arguments.confirm) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: nothing was restored: {reason}"),
         ),
     }
 }

@@ -1,6 +1,6 @@
 # `cleandrive plan`
 
-Read-only. Lists the exact leftover folders that could be removed, numbered, for a person to decide on. **It removes nothing, and this version of CleanDrive has no command that removes anything.** A plan is the step before removal, kept separate on purpose.
+Read-only. Lists the exact leftover folders that could be removed, numbered, for a person to decide on. **It removes nothing.** The approved items of a saved plan can then be moved to the Recycle Bin with [`apply`](apply.md), which checks every item against the plan first. The two steps are separate on purpose.
 
 ```
 cleandrive plan <folder> --json [options]
@@ -77,7 +77,7 @@ Each item carries what is needed to recognise the same folder again later, so th
 "errors":{"access_denied":0,"disappeared":0,"other":0,"unrepresentable_paths":0,"unvisited_directories":0},
 "error_samples":[],
 "entry_limit_reached":false,"time_limit_reached":false,
-"next":"Nothing was removed, and this version has no command that removes. ...",
+"next":"Nothing was removed. Show the items to the person with their numbers and let them decide. ...",
 "caution":"An item is a leftover folder that is tier 1 by evidence, or one that the person named. ..."}
 ```
 
@@ -102,11 +102,4 @@ The example is shortened and its `plan_id`, write times and file ids are made up
 
 ## The step after a plan
 
-It does not exist yet. The intended design, for when it is built:
-
-1. An agent shows the plan as a table, and the person approves specific items by number.
-2. A separate command acts only on approved items, and is a dry run unless it is told otherwise.
-3. Each item is checked against the plan just before acting: same path, same folder on disk, same size, same number of files, same newest write. Anything that changed is skipped.
-4. Items go to the Recycle Bin, so they can be restored.
-5. Every action is appended to a log with time, path, size and result.
-6. Protected locations and links are refused, a tier 2 item only counts when the person named it, and administrator rights are never asked for.
+[`apply`](apply.md): the person approves item numbers, a dry run shows what would happen, and only then are those items moved into the Recycle Bin of their volume or a holding folder. Each is checked again just before: the same folder on disk (`volume_serial`, `file_id`), the same `size`, `files` and `newest_write`, and no program holding one of its files open. Every move is logged and can be undone with `restore`.

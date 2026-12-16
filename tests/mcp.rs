@@ -523,6 +523,108 @@ fn a_server_limited_to_a_folder_refuses_every_path_outside_it() {
 }
 
 #[test]
+fn the_removal_tools_exist_only_when_the_server_allows_removal() {
+    let fixture = Fixture::new("mcp-removal");
+    fixture.dir("scanned/shop/.git");
+    fixture.file("scanned/shop/package.json", 30);
+    fixture.file("scanned/shop/node_modules/a.js", 5000);
+    fixture.age_all(100);
+    fixture.dir("scanned/holding");
+    let scanned = fixture.path("scanned");
+    let plan_file = json_path(&fixture.path("scanned/plan.json"));
+    let holding = json_path(&fixture.path("scanned/holding"));
+    let names = |session: &mut Session| -> Vec<String> {
+        session
+            .ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .get("result")
+            .get("tools")
+            .as_list()
+            .iter()
+            .map(|tool| tool.get("name").as_str().to_string())
+            .collect()
+    };
+
+    let mut plain = Session::start();
+    assert!(!names(&mut plain).contains(&"apply".to_string()));
+    let hidden = plain.ask(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"apply","arguments":{}}}"#,
+    );
+    assert!(
+        hidden.find("error").is_some(),
+        "apply answered without --allow-removal"
+    );
+    drop(plain);
+
+    let scanned_text = scanned.to_str().unwrap();
+    let mut session = Session::start_with(&["--allow", scanned_text, "--allow-removal"]);
+    let listed = names(&mut session);
+    assert!(listed.contains(&"apply".to_string()) && listed.contains(&"restore".to_string()));
+    let tools = session.ask(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+    let apply_tool = tools
+        .get("result")
+        .get("tools")
+        .as_list()
+        .iter()
+        .find(|tool| tool.get("name").as_str() == "apply")
+        .unwrap()
+        .clone();
+    assert!(
+        apply_tool
+            .get("annotations")
+            .get("destructiveHint")
+            .as_bool()
+    );
+
+    let saved = session.call(
+        "save_report",
+        &format!(
+            r#"{{"report":"plan","folder":"{}","file":"{plan_file}"}}"#,
+            json_path(&scanned)
+        ),
+    );
+    let plan_id = parse_json(text_of(&saved))
+        .get("plan_id")
+        .as_str()
+        .to_string();
+    let before = fixture.snapshot();
+
+    let dry = session.call(
+        "apply",
+        &format!(r#"{{"plan_file":"{plan_file}","plan_id":"{plan_id}","items":"1","holding":"{holding}"}}"#),
+    );
+    let dry = parse_json(text_of(&dry));
+    assert_eq!(dry.get("mode").as_str(), "dry-run");
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "a dry run through MCP changed the tree"
+    );
+
+    let outside = session.call(
+        "apply",
+        &format!(
+            r#"{{"plan_file":"{plan_file}","plan_id":"{plan_id}","items":"1","holding":"C:/"}}"#
+        ),
+    );
+    assert!(outside.get("isError").as_bool());
+
+    let moved = session.call(
+        "apply",
+        &format!(r#"{{"plan_file":"{plan_file}","plan_id":"{plan_id}","items":"1","holding":"{holding}","confirm":true}}"#),
+    );
+    let moved = parse_json(text_of(&moved));
+    assert_eq!(
+        moved.get("items").as_list()[0].get("result").as_str(),
+        "moved"
+    );
+    assert!(
+        fixture
+            .path("scanned/holding/1-node_modules/a.js")
+            .is_file()
+    );
+}
+
+#[test]
 fn mcp_takes_only_the_allow_option() {
     let refused: [&[&str]; 3] = [&["mcp", "--json"], &["mcp", "--allow"], &["mcp", "C:/"]];
 

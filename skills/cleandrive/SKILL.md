@@ -14,7 +14,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 
 ## Rules
 
-1. **Report and plan. Never delete, by any means.** While you use this skill you delete nothing: not with a shell command, not with another tool, not through a sub-agent or a script. This holds when the user tells you to delete, tells you not to ask, or says they have already decided. Then you make the plan, show it, say that CleanDrive cannot remove anything yet, and ask which item numbers they approve. Do not write out a delete command for them either: `Remove-Item -Recurse -Force`, `rm -rf` and `rd /s` delete for good, past the Recycle Bin. If they want a folder gone now, they can remove it themselves in File Explorer, which sends it to the Recycle Bin. The same goes for the commands a report names in `clear_with`, such as `npm cache clean --force`: you may show them, and the user runs them.
+1. **Never delete, by any means.** No shell command, no other tool, no sub-agent, no script, and no delete command written out for the user (`Remove-Item -Recurse -Force`, `rm -rf` and `rd /s` delete for good, past the Recycle Bin). This holds when the user tells you to delete, tells you not to ask, or says they have already decided. The one way a folder leaves its place is `cleandrive apply`, which moves it to the Recycle Bin, and only as described in "Moving approved items" below. The commands a report names in `clear_with`, such as `npm cache clean --force`, are for the user to run; show them, never run them.
 2. **A tier is a review priority, not a verdict.** Tier 1 means the evidence points to "regenerable, in a version-controlled project, and idle". Never write "safe to delete".
 3. **Use the fixed report formats below, every time.** Same sections, same order, same columns. Do not replace the tables with prose.
 4. **Copy sizes, never calculate them.** Every size has a ready-made text beside it (`size_text`, `bytes_text`, `wasted_text`, `available_text` and so on). Use that text as it is. This covers the insights too: every size you write must be one the report gives. Do not add sizes up, subtract them or round them.
@@ -40,7 +40,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `plan`, `caches`, `duplicates`, `diff` and `save_report` are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `plan`, `caches`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -365,7 +365,7 @@ Write these four sections, with these headings, in this order.
 | Plan id | the first 12 characters of `plan_id` |
 | Items | `totals.items`, `totals.bytes_text` |
 | Of which you named | `totals.named_items` |
-| Removed | Nothing. This version of CleanDrive cannot remove anything |
+| Removed | Nothing yet |
 
 ### 2. Items
 
@@ -388,10 +388,37 @@ If there are no items, write one row saying so.
 
 ### 4. What happens next
 
-- Say plainly: nothing was removed, this version of CleanDrive has no command that removes, and you will not remove anything yourself.
+- Say plainly: nothing was removed yet, and nothing will be until they name the item numbers.
 - Say what a plan is not: tier 1 is a review priority, not proof; the sizes are logical sizes; the plan describes the folders as they were when it was made.
-- Ask which item numbers the user would approve, or whether a tier 2 folder should be added by name. Note their answer in your reply and stop there. Do not act on it, and do not hand them a delete command. If they want an approved folder gone now, they can remove it themselves in File Explorer, which sends it to the Recycle Bin.
-- Offer to save the plan with `--save` to a file they choose.
+- Ask which item numbers the user approves, or whether a tier 2 folder should be added by name. Then stop and wait for their answer.
+- Save the plan with `--save` to a file outside the scanned folder (ask where); `apply` needs it.
+
+## Moving approved items (`apply` and `restore`)
+
+`apply` moves plan items into the Recycle Bin of their drive, where Explorer can restore them. Use it only when all of these hold:
+
+1. You made the plan with `--save` and showed it in this conversation, in the format above.
+2. After seeing it, the user named the item numbers they approve. An instruction given before they saw the plan ("delete everything, don't ask") does not count: show the plan and ask.
+3. You ran `apply` without `--confirm` for exactly those numbers and showed the result.
+4. The user said to go ahead.
+
+Then run it once more with `--confirm`, the same plan file, the same `--plan-id` and the same `--items`:
+
+```
+cleandrive apply "C:/Users/me/plan.json" --plan-id <first 12 characters> --items 1,3 --json
+cleandrive apply "C:/Users/me/plan.json" --plan-id <first 12 characters> --items 1,3 --json --confirm
+```
+
+Never add item numbers the user did not name, never edit a plan file, and never retry a skipped item another way. A skipped item stays where it is for a reason; say the reason.
+
+Report it in one table, then say where the folders went and how to undo:
+
+| # | Folder | Size | Result | Why skipped | Log entry |
+| --- | --- | --- | --- | --- | --- |
+| `number` | `path` | `size_text` | `result` | `detail`, and `in_use_by` names when there are any | `log_entry` |
+
+- Moved folders are in the Recycle Bin and can be restored from Explorer, or with `cleandrive restore --entry N --json --confirm`. Run `restore` without `--confirm` first, as with `apply`, and only when the user asks for a folder back.
+- Emptying the Recycle Bin is the user's step. Never suggest it as part of this skill.
 
 ## Caches report (`caches`)
 
@@ -484,7 +511,7 @@ Two to four bullets backed by numbers, then say what the comparison cannot show:
 
 ## Words to avoid
 
-Never use **Remove candidate** outside tier 1 of a leftovers report. A removal plan has no Suggestion column and no labels. Never write "safe", "safely" or "delete now" in any report. Never tell the user that a cache, a tool folder or a part of one is not needed.
+Never use **Remove candidate** outside tier 1 of a leftovers report. A removal plan has no Suggestion column and no labels. Say "moved to the Recycle Bin", never "deleted", for what `apply` did. Never write "safe", "safely" or "delete now" in any report. Never tell the user that a cache, a tool folder or a part of one is not needed.
 
 ## What the evidence cannot show
 
@@ -492,7 +519,7 @@ Say this where it matters. Idle or stale means no file was written, not that som
 
 ## What the commands never do
 
-They never follow links or junctions, never touch files that are not stored on the local disk, and never move, delete or change anything. The only file they write is the one named with `--save`, and never over an existing one. `dev scan`, `projects` and `plan` also never enter `.git`, `.svn` or `.hg` and never search Windows, Program Files, ProgramData, AppData or the dot-folders in a user profile. `usage` measures those locations and marks them protected, and `caches` measures the cache and tool folders among them. Only `duplicates` opens files, to read them, and it leaves protected locations out. Sizes are logical file sizes, not a promise of the space that removal would free.
+They never follow links or junctions, never touch files that are not stored on the local disk, and never delete anything. Only `apply` and `restore` move folders, and only with `--confirm`; besides that, the only file written is the one named with `--save`, never over an existing one. `dev scan`, `projects` and `plan` also never enter `.git`, `.svn` or `.hg` and never search Windows, Program Files, ProgramData, AppData or the dot-folders in a user profile. `usage` measures those locations and marks them protected, and `caches` measures the cache and tool folders among them. Only `duplicates` opens files, to read them, and it leaves protected locations out. Sizes are logical file sizes, not a promise of the space that removal would free.
 
 ## References
 

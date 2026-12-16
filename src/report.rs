@@ -53,10 +53,9 @@ itself and anything in a protected location. Leftovers are the folders that dev 
 report inside it; their tiers follow the same evidence. Idle means no file was written, not \
 that the project is unused. Nothing was changed.";
 
-const PLAN_NEXT: &str = "Nothing was removed, and this version has no command that removes. \
-Show the items to the person with their numbers and let them decide. A later version will act \
-only on the item numbers a person approved, will first check every item against this plan, \
-and will move it to the Recycle Bin.";
+const PLAN_NEXT: &str = "Nothing was removed. Show the items to the person with their numbers \
+and let them decide. Only the item numbers they approve can then be moved to the Recycle Bin \
+with `apply`, from this plan saved with --save; every item is checked against the plan first.";
 
 const PLAN_CAUTION: &str = "An item is a leftover folder that is tier 1 by evidence, or one \
 that the person named. Tier 1 is a review priority, not proof that removing the folder is \

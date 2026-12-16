@@ -3,7 +3,7 @@
 Serves the CleanDrive commands as tools of a [Model Context Protocol](https://modelcontextprotocol.io) server, for agents that call tools instead of running a shell.
 
 ```
-cleandrive mcp [--allow FOLDER]...
+cleandrive mcp [--allow FOLDER]... [--allow-removal]
 ```
 
 It speaks JSON-RPC 2.0 over stdin and stdout, one message per line, and runs until stdin closes. It opens no network connection and keeps no state between calls.
@@ -67,8 +67,9 @@ Every tool returns one text item: the same JSON report the command of the same n
 \* required. `folder` and the file arguments are absolute paths; forward slashes are accepted.
 
 - **Eight tools only read** and are marked `readOnlyHint: true`. That includes `plan`: making a plan removes nothing.
+- **`apply` and `restore` exist only on a server started with `--allow-removal`.** They move approved plan items into the Recycle Bin and back, as [apply.md](apply.md) describes, and are marked `destructiveHint: true` so that a client asks before each call. With `--allow`, the plan file, the holding folder and every item must lie in an allowed folder.
 - **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `dev_scan`, `projects`, `plan`, `caches` or `duplicates`; the scan runs with its default options.
-- **No tool deletes, moves or changes a file.** There is nothing to switch on.
+- **No tool deletes anything.** Without `--allow-removal`, no tool moves or changes a file either.
 
 ## Differences from the command line
 

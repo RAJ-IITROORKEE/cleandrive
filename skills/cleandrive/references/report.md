@@ -113,7 +113,7 @@ One top-level member per line, one target per line.
 - `number` is how a person refers to an item. Never renumber.
 - `source` is `tier-1`, or `named` for a tier 2 leftover the person named with `--include`; its `why` still says what kept it out of tier 1.
 - `newest_write`, `volume_serial` and `file_id` exist so that the same folder can be recognised later. They are not for the table.
-- A plan removes nothing, and nothing in CleanDrive acts on one.
+- A plan removes nothing. `apply` acts on a saved plan, only for the item numbers given, and checks every item against it first.
 
 ## `caches`
 
