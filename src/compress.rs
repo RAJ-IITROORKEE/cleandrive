@@ -137,7 +137,7 @@ struct Walked {
     newest_write: u64,
 }
 
-fn extension_of(name: &str) -> String {
+pub fn extension_of(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((_, extension)) if !extension.is_empty() && extension.len() <= 16 => {
             extension.to_ascii_lowercase()
@@ -147,7 +147,7 @@ fn extension_of(name: &str) -> String {
 }
 
 /// Whether a file of this name is worth compressing at all.
-fn worth_compressing(name: &str, extension: &str) -> bool {
+pub fn worth_compressing(name: &str, extension: &str) -> bool {
     match Category::of(name) {
         Category::Video
         | Category::Audio

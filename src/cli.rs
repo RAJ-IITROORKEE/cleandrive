@@ -16,8 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, caches, compress, diff, duplicates, guard, history, mcp, plan, policy, removal, report,
-    repos, scope, setup, survey, toolchains, virtualdisks, volume, walk, winspace,
+    agents, archive, caches, compress, diff, duplicates, guard, history, mcp, plan, policy,
+    removal, report, repos, scope, setup, survey, toolchains, virtualdisks, volume, walk, winspace,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -39,6 +39,7 @@ Usage:
   cleandrive windows --json [--max-seconds N]
   cleandrive duplicates <folder> --json [options]
   cleandrive compress <folder> --json [--apply|--undo] [--confirm] [options]
+  cleandrive archive <project> --json [--to FOLDER] [--confirm] [--move-original]
   cleandrive diff <older report> <newer report> --json [--top N]
   cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
   cleandrive restore --entry N --json [--confirm] [--log FILE]
@@ -181,6 +182,23 @@ compress
   --log FILE          Append to this log instead of
                       %LOCALAPPDATA%\\CleanDrive\\compressions.jsonl.
   Also --max-seconds, --max-entries and --workers.
+
+archive
+  Packs a project into a ZIP file next to it (or into --to), without its
+  regenerable leftovers (dependency folders, build output, caches); its
+  .git folder is packed. Without --confirm it only says what it would pack.
+  With --confirm the archive is written, then read back entry by entry and
+  every checksum compared, before it gets its final name.
+
+  --to FOLDER         Write the archive into this folder.
+  --include-leftovers Pack the leftovers too.
+  --confirm           Write and check the archive.
+  --move-original     After the archive is checked, move the project into the
+                      Recycle Bin, with the same checks and log as apply, so
+                      restore can put it back. Refused when the archive lacks
+                      part of the project or a policy keeps it.
+  --log FILE          The removal log, as for apply.
+  Also --max-seconds and --workers.
 
 diff
   Compares two reports that were saved with --save by the same command about
@@ -716,6 +734,7 @@ enum Request {
     Policy(PolicyArguments),
     Compress(CompressArguments),
     Setup(SetupArguments),
+    Archive(ArchiveArguments),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -759,6 +778,17 @@ struct GuardArguments {
     rule: guard::Rule,
     history: Option<OsString>,
     hook: Option<HookMode>,
+}
+
+struct ArchiveArguments {
+    project: OsString,
+    to: Option<OsString>,
+    include_leftovers: bool,
+    confirm: bool,
+    move_original: bool,
+    log: Option<OsString>,
+    max_seconds: Option<u64>,
+    workers: Option<usize>,
 }
 
 struct SetupArguments {
@@ -886,6 +916,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Policy(arguments)) => show_policy(&arguments, started),
         Ok(Request::Compress(arguments)) => run_compress(&arguments, started),
         Ok(Request::Setup(arguments)) => run_setup(&arguments),
+        Ok(Request::Archive(arguments)) => run_archive(&arguments, started),
         // A mistake in a hook's command must not block the agent's tools.
         Err(reason) if is_hook(arguments) => {
             Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}"))
@@ -943,6 +974,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("policy"), ..] => parse_policy(&arguments[1..]).map(Request::Policy),
         [Some("compress"), ..] => parse_compress(&arguments[1..]).map(Request::Compress),
         [Some("setup"), ..] => parse_setup(&arguments[1..]).map(Request::Setup),
+        [Some("archive"), ..] => parse_archive(&arguments[1..]).map(Request::Archive),
         _ => Err("unsupported arguments"),
     }
 }
@@ -1698,6 +1730,75 @@ fn parse_setup(arguments: &[OsString]) -> Result<SetupArguments, &'static str> {
     }
     if parsed.remove && (!parsed.allow.is_empty() || parsed.allow_removal) {
         return Err("setup --remove takes no --allow or --allow-removal");
+    }
+    Ok(parsed)
+}
+
+fn parse_archive(arguments: &[OsString]) -> Result<ArchiveArguments, &'static str> {
+    let mut project: Option<OsString> = None;
+    let mut parsed = ArchiveArguments {
+        project: OsString::new(),
+        to: None,
+        include_leftovers: false,
+        confirm: false,
+        move_original: false,
+        log: None,
+        max_seconds: None,
+        workers: None,
+    };
+    let (mut json, mut options_ended) = (false, false);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        let option = argument
+            .to_str()
+            .filter(|text| !options_ended && text.starts_with('-'));
+        let Some(option) = option else {
+            if project.replace(argument.clone()).is_some() {
+                return Err("archive takes exactly one project folder");
+            }
+            continue;
+        };
+        if option != "--" && seen.contains(&option) {
+            return Err("an option of archive was given twice");
+        }
+        seen.push(option);
+        match option {
+            "--" => options_ended = true,
+            "--json" => json = true,
+            "--confirm" => parsed.confirm = true,
+            "--move-original" => parsed.move_original = true,
+            "--include-leftovers" => parsed.include_leftovers = true,
+            "--to" => parsed.to = Some(text_value(&mut remaining, "--to needs a folder")?),
+            "--log" => parsed.log = Some(text_value(&mut remaining, "--log needs a file")?),
+            "--max-seconds" => {
+                parsed.max_seconds = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, MAX_SECONDS.min, MAX_SECONDS.max))
+                        .ok_or(MAX_SECONDS.problem)?,
+                );
+            }
+            "--workers" => {
+                parsed.workers = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, WORKERS.min, WORKERS.max))
+                        .and_then(|workers| usize::try_from(workers).ok())
+                        .ok_or(WORKERS.problem)?,
+                );
+            }
+            _ => return Err("unknown option for archive"),
+        }
+    }
+    parsed.project = project.ok_or("archive needs a project folder")?;
+    if !json {
+        return Err("archive needs --json; it is the only output format in this preview");
+    }
+    if parsed.move_original && !parsed.confirm {
+        return Err(
+            "--move-original needs --confirm: the original is moved only after a checked archive exists",
+        );
     }
     Ok(parsed)
 }
@@ -2619,6 +2720,64 @@ fn run_setup(arguments: &SetupArguments) -> Answer {
         as_of_unix: now_unix(),
     };
     Answer::report(setup::run(&options))
+}
+
+fn run_archive(arguments: &ArchiveArguments, started: Instant) -> Answer {
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: nothing was archived: {reason}"),
+        )
+    };
+    let project = match scope::resolve_root(&arguments.project) {
+        Ok(project) => project,
+        Err(refusal) => return refused(&format!("the project was refused: {}", refusal.reason())),
+    };
+    let to = match &arguments.to {
+        Some(folder) => match scope::resolve_root(folder) {
+            Ok(folder) => folder,
+            Err(refusal) => {
+                return refused(&format!(
+                    "the --to folder was refused: {}",
+                    refusal.reason()
+                ));
+            }
+        },
+        None => match project.parent() {
+            Some(parent) => parent.to_path_buf(),
+            None => return refused("a drive root cannot be archived"),
+        },
+    };
+    let log = match log_file(arguments.log.as_ref()) {
+        Ok(log) => log,
+        Err(answer) => return answer,
+    };
+    let letter = to.to_string_lossy().as_bytes()[0].to_ascii_uppercase();
+    let available = volume::list()
+        .into_iter()
+        .find(|volume| volume.letter == letter)
+        .and_then(|volume| volume.space)
+        .map(|space| space.available_bytes);
+    let request = archive::Request {
+        project_text: project.to_string_lossy().into_owned(),
+        project,
+        to,
+        include_leftovers: arguments.include_leftovers,
+        confirm: arguments.confirm,
+        move_original: arguments.move_original,
+        log,
+        as_of_unix: now_unix(),
+        deadline: arguments
+            .max_seconds
+            .map_or_else(Deadline::none, |seconds| Deadline::after(started, seconds)),
+        max_seconds: arguments.max_seconds,
+        workers: arguments.workers.unwrap_or_else(default_workers),
+        available,
+    };
+    match archive::run(&request) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => refused(&reason),
+    }
 }
 
 /// The answer for a finished report, after saving it when `--save` asked.

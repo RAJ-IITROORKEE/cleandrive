@@ -30,6 +30,7 @@ CleanDrive answers these questions, and stops there:
 | How much do Windows' own files take: Recycle Bin, Windows.old, page file, update cache, temp? | `cleandrive windows` |
 | Which files exist more than once? | `cleandrive duplicates` |
 | How much would Windows' file compression save, without deleting anything? | `cleandrive compress` |
+| Can an old project become one checked ZIP file, without its `node_modules`? | `cleandrive archive` |
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
 | How fast is each drive filling, and when will it run out? | `cleandrive snapshot` (or `schedule`), then `cleandrive trend` |
 | Can my agent stop before the disk fills up mid-task? | `cleandrive guard`, as an agent hook |
@@ -106,6 +107,7 @@ cleandrive guard --hook block --min-free-gb 2     # for an agent hook: exit 2 an
 cleandrive policy --json --check-budgets          # the .cleandrive.toml in force, and folders over budget
 cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 cleandrive compress "C:/work/old-projects" --json # what Windows file compression would save; --apply --confirm does it
+cleandrive archive "C:/work/old-shop" --json      # what a ZIP of it would hold; --confirm writes and checks it
 cleandrive usage D:/ --json --max-seconds 90      # stop after 90 seconds with what was seen
 ```
 
@@ -177,6 +179,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 
 **`compress`** estimates what Windows' own file compression (`compact /exe:lzx`) would save in a folder, from samples compressed in memory, and with `--apply --confirm` compresses the files in place: nothing moves, every program still reads them, file times are kept, and `--undo` puts them back. On the first machine a 8.4 GB projects folder would shrink by an estimated 4.4 GB. See [docs/compress.md](docs/compress.md).
 
+**`archive`** packs a project you are done with into one ZIP file, with its `.git` but without its regenerable leftovers, reads every entry back to check it, and with `--move-original` then moves the original into the Recycle Bin, where `restore` or Explorer brings it back. The ZIP writer and its DEFLATE compressor are part of CleanDrive; Windows' own `tar` reads the result. See [docs/archive.md](docs/archive.md).
+
 **`duplicates`** finds files that hold exactly the same bytes: the same size and the same SHA-256. Files of a size that occurs once are never opened; the others are sampled, and only those that still match are read in full, up to a read budget. Two names of one file (hard links) count once. It reports each group with every copy's path and age, and it does not say which copy to keep, because it cannot know. See [docs/duplicates.md](docs/duplicates.md).
 
 **`--save` and `diff`** show growth. Any scan can also write its report to a new file, and `diff` compares two saved reports of the same folder: what grew, shrank, appeared and disappeared, largest movement first. A saved report is never overwritten. See [docs/diff.md](docs/diff.md).
@@ -234,7 +238,7 @@ Both were run in Claude Code on generated folders. The first runs found two faul
 
 ## Safety
 
-- **Nothing is ever deleted.** Only `apply`, `restore` and `compress --apply`/`--undo` change anything, only with `--confirm`, only for plan items you approved, and only by moving folders into the Recycle Bin or a holding folder and back. Everything else only reads.
+- **Nothing is ever deleted.** Only `apply`, `restore`, `archive --move-original` and `compress --apply`/`--undo` change anything, only with `--confirm`, only for plan items you approved, and only by moving folders into the Recycle Bin or a holding folder and back. Everything else only reads.
 - **Little is written, and only when asked.** `--save FILE` writes the report to a new file, `snapshot` adds new files to its history folder, and `schedule --confirm` creates one scheduled task that runs `snapshot`; none of them replaces an existing file, and `schedule --remove` removes only a task that runs `cleandrive snapshot`.
 - **A policy can only make it more careful.** A `.cleandrive.toml` keeps folders out of tier 1, plans and `apply`, or out of the scans; nothing in it can make a folder a removal candidate, and a file that cannot be read stops the scan instead of being skipped.
 - **Windows, installed software and tool folders are never judged.** `Windows`, `Program Files`, `ProgramData`, the Recycle Bin, and each user's `AppData` and dot-folders such as `.vscode` or `.cargo` are skipped by `dev scan` and `projects` and left out by `duplicates`. `usage` measures them, marks them `protected`, and never lists their files as stale. `caches` measures the cache and tool folders among them and says who owns each.
@@ -336,6 +340,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/virtual.md](docs/virtual.md) | `virtual`: WSL and Docker disks |
 | [docs/toolchains.md](docs/toolchains.md) | `toolchains`: families, in use, older |
 | [docs/windows.md](docs/windows.md) | `windows`: what Windows keeps and the tool that clears each |
+| [docs/archive.md](docs/archive.md) | `archive`: what is packed, how it is checked, moving the original |
 | [docs/compress.md](docs/compress.md) | `compress`: the estimate, applying and undoing Windows file compression |
 | [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |

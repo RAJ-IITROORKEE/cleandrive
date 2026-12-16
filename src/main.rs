@@ -47,6 +47,7 @@
 compile_error!("the CleanDrive Rust preview currently supports Windows only");
 
 mod agents;
+mod archive;
 mod budget;
 mod caches;
 mod category;
@@ -79,6 +80,7 @@ mod virtualdisks;
 mod volume;
 mod walk;
 mod winspace;
+mod zip;
 
 use std::process::ExitCode;
 

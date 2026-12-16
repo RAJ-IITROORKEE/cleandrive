@@ -202,6 +202,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "guard",
             "policy",
             "compress",
+            "archive",
             "save_report"
         ]
     );

@@ -43,6 +43,7 @@ const MAX_CHECKED_FILES: usize = 250_000;
 const WINDOWS_EPOCH_OFFSET_SECONDS: u64 = 11_644_473_600;
 
 /// One item of a plan file, as far as removal needs it.
+#[derive(Clone)]
 struct PlanItem {
     number: u64,
     path: PathBuf,
@@ -831,6 +832,58 @@ fn decode(bytes: &[u8]) -> Option<String> {
     }
     let rest = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     String::from_utf8(rest.to_vec()).ok()
+}
+
+/// A folder as it is now, recorded the way a plan item records it, so that
+/// it is moved later only if it is still exactly the same folder.
+pub struct Snapshot(PlanItem);
+
+/// Records a folder's size, number of files, newest write and identity on
+/// disk. Refuses a folder that cannot be read completely.
+pub fn snapshot_folder(path: &Path) -> Result<Snapshot, String> {
+    let ((size, files, newest_write), _) = measure(path).map_err(|(_, reason)| reason)?;
+    let identity = volume::path_identity(path)
+        .ok_or_else(|| "the folder could not be identified on disk".to_string())?;
+    Ok(Snapshot(PlanItem {
+        number: 1,
+        path: path.to_path_buf(),
+        size,
+        files,
+        newest_write,
+        volume_serial: identity.volume_serial,
+        file_id: identity.file_index,
+    }))
+}
+
+/// Moves the folder of a snapshot into the Recycle Bin of its volume, after
+/// the same checks `apply` makes: the same folder, the same size, files and
+/// newest write, and no program holding a file open. It is logged under
+/// `label`, so `restore` can put it back. Returns where it went and the
+/// number of its log entry; without `confirm`, only checks.
+pub fn move_snapshot(
+    snapshot: &Snapshot,
+    confirm: bool,
+    log: PathBuf,
+    label: &str,
+) -> Result<(Option<PathBuf>, Option<u64>), String> {
+    let plan = Plan {
+        id: label.to_string(),
+        items: vec![snapshot.0.clone()],
+    };
+    let request = Request {
+        plan: &plan,
+        numbers: &[1],
+        confirm,
+        destination: Destination::RecycleBin,
+        log,
+        within: &[],
+    };
+    let sid = system::current_user_sid();
+    let outcome = handle(&snapshot.0, &request, sid.as_deref());
+    match outcome.skip {
+        Some((_, reason)) => Err(reason),
+        None => Ok((outcome.moved_to, outcome.log_entry)),
+    }
 }
 
 #[cfg(test)]

@@ -128,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 22] = [
+static TOOLS: [Tool; 24] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -521,6 +521,58 @@ static TOOLS: [Tool; 22] = [
                     option: "--algorithm",
                 },
                 "lzx (default), xpress16k, xpress8k or xpress4k.",
+            ),
+            MAX_SECONDS,
+        ],
+        read_only: false,
+        removal: true,
+    },
+    Tool {
+        name: "archive",
+        title: "What archiving a project would pack",
+        description: "Says what packing an idle project into a ZIP file would hold: its files and \
+                      .git, without the regenerable leftovers (dependency folders, build output, \
+                      caches), where the archive would go, and the repository's state. Writes \
+                      nothing.",
+        command: &["archive"],
+        parameters: &[
+            FOLDER,
+            optional(
+                "to",
+                Kind::PathOption { option: "--to" },
+                "Folder to write the archive into. Default: next to the project.",
+            ),
+        ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "archive_apply",
+        title: "Archive a project, and optionally move the original to the Recycle Bin",
+        description: "Writes the ZIP archive and checks every entry by reading it back. With \
+                      move_original, then moves the project into the Recycle Bin (restorable). \
+                      Call it only after the user has seen the archive tool's answer and agreed.",
+        command: &["archive"],
+        parameters: &[
+            FOLDER,
+            optional(
+                "to",
+                Kind::PathOption { option: "--to" },
+                "Folder to write the archive into. Default: next to the project.",
+            ),
+            optional(
+                "confirm",
+                Kind::Switch {
+                    option: "--confirm",
+                },
+                "true to write the archive. Without it nothing is written.",
+            ),
+            optional(
+                "move_original",
+                Kind::Switch {
+                    option: "--move-original",
+                },
+                "true to move the project to the Recycle Bin once the archive is checked.",
             ),
             MAX_SECONDS,
         ],

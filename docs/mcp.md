@@ -73,6 +73,8 @@ Every tool returns one text item: the same JSON report the command of the same n
 | `policy` | [`policy`](policy.md) | `folder` |
 | `compress` | [`compress`](compress.md) | `folder`*, `min_size_kb`, `max_seconds` |
 | `compress_apply` | [`compress --apply`/`--undo`](compress.md), only with `--allow-removal` | `folder`*, `undo`, `confirm`, `algorithm`, `max_seconds` |
+| `archive` | [`archive`](archive.md), dry run | `folder`*, `to` |
+| `archive_apply` | [`archive --confirm`](archive.md), only with `--allow-removal` | `folder`*, `to`, `confirm`, `move_original`, `max_seconds` |
 | `save_report` | one of the scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
 | `apply` | [`apply`](apply.md), only with `--allow-removal` | `plan_file`*, `plan_id`*, `items`*, `confirm`, `holding` |
 | `restore` | [`restore`](apply.md), only with `--allow-removal` | `entry`*, `confirm` |

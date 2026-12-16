@@ -99,6 +99,7 @@ unsafe extern "system" {
         returned: *mut u32,
         overlapped: *mut c_void,
     ) -> i32;
+    fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
     fn GetFileTime(file: *mut c_void, creation: *mut u64, access: *mut u64, write: *mut u64)
     -> i32;
     fn SetFileTime(
@@ -783,4 +784,15 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<(), ()> {
     } else {
         Err(())
     }
+}
+
+/// A Windows file time in UTC turned into local time, as Windows does it
+/// for the current time zone. The time itself when Windows cannot say.
+pub fn local_file_time(utc: u64) -> u64 {
+    let mut local = 0_u64;
+    // SAFETY: both pointers are valid for one 64-bit file time.
+    if unsafe { FileTimeToLocalFileTime(&raw const utc, &raw mut local) } == 0 {
+        return utc;
+    }
+    local
 }

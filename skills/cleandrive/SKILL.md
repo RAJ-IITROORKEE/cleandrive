@@ -10,7 +10,7 @@ metadata:
 
 # CleanDrive (early preview)
 
-CleanDrive reports how full each drive is, where the space went, which development leftovers a folder or drive holds, which projects hold them, what the caches and tool folders in the user profile take, and which files are exact copies of each other. It only reads; the files it can write are a report you ask it to save and the snapshots `snapshot` adds to its own history folder. This skill has no step that deletes a file, and you must not add one; the only changes it can make are moving approved plan items to the Recycle Bin and compressing a folder the user agreed to, both reversible.
+CleanDrive reports how full each drive is, where the space went, which development leftovers a folder or drive holds, which projects hold them, what the caches and tool folders in the user profile take, and which files are exact copies of each other. It only reads; the files it can write are a report you ask it to save and the snapshots `snapshot` adds to its own history folder. This skill has no step that deletes a file, and you must not add one; the only changes it can make are moving approved plan items or an archived project to the Recycle Bin, writing an archive, and compressing a folder, each only after the user agreed, and each reversible.
 
 ## Rules
 
@@ -42,6 +42,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | What Windows itself takes: Recycle Bin, Windows.old, page or hibernation file, update cache, temp files, dumps | `windows` | the Windows report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | To win space without deleting, or for a big idle folder they want to keep | `compress` (the estimate) | the compression report; then ask before `--apply --confirm` |
+| To keep an old project but free its space | `archive` (the dry run) | the archive report; then ask before `--confirm`, and separately before `--move-original` |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
 | Whether there is room before you write something large yourself (an install, a build, a download) | `guard --json` on the drive you will write to | one line: free, required, ok; if not ok, stop and tell the user |
@@ -50,7 +51,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` and `windows` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `compress`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply`, `restore` and `compress_apply`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `compress`, `archive`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply`, `restore`, `compress_apply` and `archive_apply`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -552,6 +553,21 @@ Say that these belong to Windows and are cleared with the tool named, never by d
 Then the `by_extension` rows (extension, files, `saving_text`, `remaining_percent`) and the `folders` rows (path, `saving_text`).
 
 Say that files stay where they are and every program still reads them, that writing to a file undoes it for that file, and that a folder still in use gains little. Compress only after the user agreed to that folder: `compress <folder> --apply --json` first (a dry run), then with `--confirm`. Report `result.saved_text`, `in_use` and `not_beneficial`. `--undo --confirm` reverses it. Compression is not deletion: never describe it as freeing the files.
+
+## Archive report (`archive`)
+
+| Item | Value |
+| --- | --- |
+| Project | `project` |
+| Archive | `archive` |
+| Packs | `packs.files` files and `packs.empty_folders` empty folders, `packs.bytes_text` |
+| Left out (regenerable) | `left_out.leftovers` folders, `left_out.bytes_text` |
+| Not packed | `not_packed` links, cloud-only and unreadable files |
+| Repository | `repository.branch`, `repository.remote_state`, `changed_files` changed, `untracked_files` untracked, `stashes` stashes |
+| Result | `result.archive_text` (`remaining_percent`%), verified `result.verified` |
+| Original | moved to the Recycle Bin (log entry `original.log_entry`), or `original.reason` |
+
+Then the `left_out.folders` rows (path, rule, `size_text`). Ask before `--confirm`. Ask again, separately, before `--move-original`, and say that the original goes to the Recycle Bin, where `restore --entry N` or Explorer brings it back. Mention unpushed or uncommitted work from `repository` before the user decides.
 
 ## Toolchains report (`toolchains`)
 
