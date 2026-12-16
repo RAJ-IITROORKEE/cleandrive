@@ -5,7 +5,7 @@
 ![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Status: early preview](https://img.shields.io/badge/status-early%20preview-orange)
-![Version 0.8.0](https://img.shields.io/badge/version-0.8.0-lightgrey)
+![Version 0.9.0](https://img.shields.io/badge/version-0.9.0-lightgrey)
 
 > **Early preview, unfinished.** Windows only. The executable is a pre-release without a code-signing certificate or an installer. Commands and the report format will still change. See [Status](#status).
 
@@ -66,10 +66,10 @@ The full report also has a drive table, a scan summary, totals by kind of folder
 
 Requirements: Windows 10 or 11, x64.
 
-**Download.** Take `cleandrive-<version>-windows-x64.exe` from the [latest release](https://github.com/RAJ-IITROORKEE/cleandrive/releases), rename it to `cleandrive.exe`, and put it in a folder on your `PATH`. It is one file of about 1.1 MB with no runtime to install. Check it against `SHA256SUMS.txt` from the same release, using the name of the file you downloaded:
+**Download.** Take `cleandrive-<version>-windows-x64.exe` from the [latest release](https://github.com/RAJ-IITROORKEE/cleandrive/releases), rename it to `cleandrive.exe`, and put it in a folder on your `PATH`. It is one file of about 1.4 MB with no runtime to install. Check it against `SHA256SUMS.txt` from the same release, using the name of the file you downloaded:
 
 ```powershell
-Get-FileHash .\cleandrive-v0.8.0-windows-x64.exe -Algorithm SHA256
+Get-FileHash .\cleandrive-v0.9.0-windows-x64.exe -Algorithm SHA256
 ```
 
 A release can be older than the source in this repository; the release page says which version it is.
@@ -209,7 +209,7 @@ Stale and idle mean that nothing was written, not that something is unneeded: a 
 
 There are two ways in, and they work together.
 
-**As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `diff`, `trend`, `guard` and `policy` as tools that only read, and needs no shell; `save_report` writes one new report file and `snapshot` adds files to CleanDrive's history folder. `apply` and `restore` exist only on a server started with `--allow-removal`. A scan that is given no time budget gets 50 seconds. With `--allow`, the server only accepts paths inside the folders you name, whatever the agent asks for. See [docs/mcp.md](docs/mcp.md).
+**As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `explain`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `diff`, `trend`, `guard`, `policy`, `compress` and `archive` (the last two as estimates and dry runs) as tools that only read, and needs no shell; `save_report` writes one new report file and `snapshot` adds files to CleanDrive's history folder. `apply`, `restore`, `compress_apply` and `archive_apply` exist only on a server started with `--allow-removal`. A scan that is given no time budget gets 50 seconds. With `--allow`, the server only accepts paths inside the folders you name, whatever the agent asks for. See [docs/mcp.md](docs/mcp.md).
 
 ```powershell
 cleandrive setup claude --allow D:/work --json            # shows what it would add
@@ -257,7 +257,7 @@ Both were run in Claude Code on generated folders. The first runs found two faul
 
 ## Status
 
-Version 0.8.0. Tested with 192 automated tests on generated folder trees, run on three real drives, and run in one real coding agent.
+Version 0.9.0. Tested with 218 automated tests on generated folder trees, run on three real drives, and run in one real coding agent.
 
 | Area | State |
 | --- | --- |
@@ -286,6 +286,10 @@ Version 0.8.0. Tested with 192 automated tests on generated folder trees, run on
 | A free-space guard for agent hooks (`guard`) | Done. Blocked a shell command in a real Claude Code session; Codex hooks follow the same rules but were not run |
 | Policy files (`.cleandrive.toml`, `policy`) | Done: keep, ignore, idle and stale periods, size budgets |
 | What Windows keeps (`windows`) | Done, unelevated: what needs administrator rights is marked unknown |
+| Windows file compression in place (`compress`) | Done: estimate, apply, undo. Checked against `compact /q` on real files |
+| Connecting agents (`setup`) | Done for Claude Code, Codex and OpenCode. Checked with `claude mcp list` and `opencode mcp list`; Codex not installed for a real check |
+| Checked ZIP archives of idle projects (`archive`) | Done, with its own DEFLATE and ZIP writer. A 703 MB real archive was extracted byte for byte by Windows' `tar` |
+| What one path is (`explain`) | Done |
 
 ## Measurements so far
 

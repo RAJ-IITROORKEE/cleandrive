@@ -5,7 +5,7 @@ license: GPL-3.0-only
 compatibility: "Windows 10 or 11. Needs the cleandrive executable on PATH (built from source, see https://github.com/RAJ-IITROORKEE/cleandrive) and a local shell. Not for macOS or Linux yet."
 metadata:
   author: rajra
-  version: "0.8.0"
+  version: "0.9.0"
 ---
 
 # CleanDrive (early preview)
