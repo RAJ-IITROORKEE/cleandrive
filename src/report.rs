@@ -21,6 +21,7 @@ use crate::rules::{self, Rule};
 use crate::sha256;
 use crate::survey::{FileRow, Survey};
 use crate::tier::{self, Clock, Verdict};
+use crate::toolchains;
 use crate::virtualdisks;
 use crate::volume::Volume;
 use crate::walk::{Limits, Outcome, Project, Tally, Target};
@@ -82,6 +83,13 @@ the distribution or Docker still uses is not visible from Windows. allocated is 
 taken, less than size for a sparse disk. Docker's figures are the engine's own, as docker system \
 df shows them. compact_with and clear_with name the owners' own steps; CleanDrive runs none of \
 them. Nothing was changed.";
+
+const TOOLCHAINS_NOTE: &str = "in_use is true where the tool's own settings name the version \
+(rustup's default and overrides, nvm and fnm's current link, pyenv's global version, JAVA_HOME), \
+false where VS Code marked an extension version obsolete, and null when nothing says. older means \
+obsolete, not the one in use while another is, or not the newest when nothing says. A project can \
+still pin an older version (rust-toolchain.toml, .nvmrc, a Gradle wrapper); check before \
+uninstalling. uninstall_with is the owner's way; CleanDrive runs nothing. Nothing was changed.";
 
 /// A duplicate group lists at most this many of its files.
 const MAX_GROUP_FILES: usize = 20;
@@ -1657,6 +1665,121 @@ pub fn virtual_disks(as_of_unix: u64, outcome: &virtualdisks::Outcome) -> String
     json.string(virtualdisks::DOCKER_PRUNE);
     json.raw("},\n\"note\":");
     json.string(VIRTUAL_NOTE);
+    json.raw("}\n");
+    json.text
+}
+
+pub fn toolchains(
+    as_of_unix: u64,
+    max_seconds: Option<u64>,
+    outcome: &toolchains::Outcome,
+) -> String {
+    let sum = |versions: &mut dyn Iterator<Item = &toolchains::Version>| {
+        versions.fold((0_u64, 0_u64), |(count, bytes), version| {
+            (count + 1, bytes.saturating_add(version.bytes))
+        })
+    };
+    let (all, all_bytes) = sum(&mut outcome
+        .families
+        .iter()
+        .flat_map(|family| family.versions.iter()));
+    let (older, older_bytes) = sum(&mut outcome
+        .families
+        .iter()
+        .flat_map(|family| family.versions.iter())
+        .filter(|version| version.older));
+    let mut json = Json::with_capacity(16 * 1024);
+    json.raw("{\"schema\":1,\"command\":\"toolchains\",\"status\":");
+    json.string(if outcome.time_limit_reached {
+        "partial"
+    } else {
+        "complete"
+    });
+    json.raw(",\"as_of_unix\":");
+    json.number(as_of_unix);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(max_seconds);
+    json.raw(",\n\"totals\":{\"families\":");
+    json.number(outcome.families.len() as u64);
+    json.raw(",\"versions\":");
+    json.number(all);
+    json.raw(",\"bytes\":");
+    json.number(all_bytes);
+    json.raw(",\"bytes_text\":");
+    json.size_text(all_bytes);
+    json.raw(",\"older_versions\":");
+    json.number(older);
+    json.raw(",\"older_bytes\":");
+    json.number(older_bytes);
+    json.raw(",\"older_text\":");
+    json.size_text(older_bytes);
+    json.raw("},\n\"families\":[");
+    for (index, family) in outcome.families.iter().enumerate() {
+        let (count, bytes) = sum(&mut family.versions.iter());
+        let (old_count, old_bytes) =
+            sum(&mut family.versions.iter().filter(|version| version.older));
+        json.raw(if index == 0 { "\n" } else { ",\n" });
+        json.raw("{\"id\":");
+        json.string(family.id);
+        json.raw(",\"name\":");
+        json.string(family.name);
+        json.raw(",\"location\":");
+        json.string(&family.location.to_string_lossy());
+        json.raw(",\"versions_count\":");
+        json.number(count);
+        json.raw(",\"size\":");
+        json.number(bytes);
+        json.raw(",\"size_text\":");
+        json.size_text(bytes);
+        json.raw(",\"older_versions\":");
+        json.number(old_count);
+        json.raw(",\"older_bytes\":");
+        json.number(old_bytes);
+        json.raw(",\"older_text\":");
+        json.size_text(old_bytes);
+        json.raw(",\"uninstall_with\":");
+        json.string(family.uninstall);
+        json.raw(",\n \"versions\":[");
+        for (position, version) in family.versions.iter().enumerate() {
+            if position > 0 {
+                json.raw(",");
+            }
+            json.raw("{\"name\":");
+            json.string(&version.name);
+            json.raw(",\"group\":");
+            json.string(&version.group);
+            json.raw(",\"path\":");
+            json.string(&version.path.to_string_lossy());
+            json.raw(",\"size\":");
+            json.number(version.bytes);
+            json.raw(",\"size_text\":");
+            json.size_text(version.bytes);
+            json.raw(",\"files\":");
+            json.number(version.files);
+            json.raw(",\"idle_days\":");
+            json.number_or_null(tier::idle_days(version.newest_write, as_of_unix));
+            json.raw(",\"in_use\":");
+            match version.in_use {
+                Some(flag) => json.boolean(flag),
+                None => json.raw("null"),
+            }
+            json.raw(",\"older\":");
+            json.boolean(version.older);
+            json.raw("}");
+        }
+        json.raw("]}");
+    }
+    json.raw(if outcome.families.is_empty() {
+        "]"
+    } else {
+        "\n]"
+    });
+    json.raw(",\n\"known_families\":");
+    json.number(outcome.known as u64);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(outcome.time_limit_reached);
+    json.raw(",\n\"note\":");
+    json.string(TOOLCHAINS_NOTE);
     json.raw("}\n");
     json.text
 }

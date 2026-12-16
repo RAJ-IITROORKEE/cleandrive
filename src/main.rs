@@ -17,6 +17,7 @@
 //! - `agents`: what coding agents keep in the user profile.
 //! - `budget`: the time limit of one run.
 //! - `walk`: the bounded traversal and the evidence it notes on the way.
+//! - `toolchains`: installed versions of compilers, runtimes and extensions.
 //! - `tier`: turns that evidence into a review priority.
 //! - `survey`: the walk of a whole tree for folder, file and category sizes.
 //! - `caches`: where tools keep their caches, and the tool folders of a
@@ -68,6 +69,7 @@ mod sha256;
 mod survey;
 mod system;
 mod tier;
+mod toolchains;
 mod virtualdisks;
 mod volume;
 mod walk;

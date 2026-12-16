@@ -38,12 +38,13 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | What package managers, browsers, editors and coding agents keep in the user profile | `caches` | the caches report |
 | How much coding agents keep, and whether their worktrees hold unsaved work | `agents` | the agents report |
 | How big WSL and Docker disks have grown | `virtual` | the virtual disks report |
+| Which old toolchain, runtime and extension versions are installed | `toolchains` | the toolchains report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -518,6 +519,21 @@ Never suggest removing an agent's folder or a part of it, and never edit an agen
 Then one table for Docker when `docker.state` is `running`: images, containers, volumes and build cache with `count`, `active`, `bytes_text` and `reclaimable_text`, and `clear_with` beneath it. If the state is anything else, say it in one line.
 
 Say that the size is what Windows sees, that how much Linux still uses is not visible from Windows, and that compacting and pruning are the user's steps. Never run `wsl`, `docker`, `diskpart` or `Optimize-VHD` yourself.
+
+## Toolchains report (`toolchains`)
+
+One table per family, families largest first, and within a family the older versions first:
+
+| # | Version | Size | Idle | In use | Older | Suggestion |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `name` (`group` when it differs from the family) | `size_text` | `idle_days` days | yes / no / unknown | yes / no | see below |
+
+Under each table: the family's `uninstall_with`.
+
+| Label | Use it when | Then say |
+| --- | --- | --- |
+| **Keep** | `in_use` is true, or `older` is false | It is in use, or the newest. |
+| **Review** | `older` is true | Name the owner's uninstall command, and that a project may still pin this version (rust-toolchain.toml, .nvmrc, a Gradle wrapper, global.json). Never run the command. |
 
 ## Changes report (`diff`)
 

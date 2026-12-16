@@ -183,6 +183,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "caches",
             "agents",
             "virtual",
+            "toolchains",
             "duplicates",
             "diff",
             "save_report"

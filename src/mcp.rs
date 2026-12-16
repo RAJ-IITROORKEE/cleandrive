@@ -127,7 +127,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 14] = [
+static TOOLS: [Tool; 15] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -313,6 +313,18 @@ static TOOLS: [Tool; 14] = [
         removal: false,
     },
     Tool {
+        name: "toolchains",
+        title: "Installed versions of toolchains",
+        description: "Installed versions of Rust toolchains, Node.js, Python, JDKs, Go, Gradle, \
+                      Android SDK parts, .NET SDKs and editor extensions, with size, whether \
+                      the tool's settings say a version is in use, which are older, and the \
+                      owner's uninstall command.",
+        command: &["toolchains"],
+        parameters: &[MAX_SECONDS],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
         name: "duplicates",
         title: "Identical files",
         description: "Finds files with exactly the same bytes (same size and SHA-256). \
@@ -461,7 +473,7 @@ static TOOLS: [Tool; 14] = [
 
 /// The command words behind each report that `save_report` can save, and
 /// whether that command takes a folder.
-const SAVABLE: [(&str, &[&str], bool); 8] = [
+const SAVABLE: [(&str, &[&str], bool); 9] = [
     ("usage", &["usage"], true),
     ("repos", &["repos"], true),
     ("dev_scan", &["dev", "scan"], true),
@@ -469,6 +481,7 @@ const SAVABLE: [(&str, &[&str], bool); 8] = [
     ("plan", &["plan"], true),
     ("caches", &["caches"], false),
     ("agents", &["agents"], false),
+    ("toolchains", &["toolchains"], false),
     ("duplicates", &["duplicates"], true),
 ];
 
@@ -923,7 +936,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
 
     // `caches` takes no path: it looks at the user profile, which then has
     // to be inside an allowed folder itself.
-    if matches!(command.as_slice(), ["caches"] | ["agents"]) {
+    if matches!(command.as_slice(), ["caches"] | ["agents"] | ["toolchains"]) {
         let profile = env::var_os("USERPROFILE");
         let inside = profile
             .as_deref()
