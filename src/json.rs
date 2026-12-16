@@ -104,6 +104,81 @@ impl Value {
     }
 }
 
+impl Value {
+    /// Appends the value as JSON indented by two spaces per level, the way
+    /// `JSON.stringify(value, null, 2)` writes it.
+    pub fn write_pretty(&self, out: &mut String, depth: usize) {
+        let indent = |out: &mut String, depth: usize| {
+            out.push('\n');
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
+        };
+        match self {
+            Value::List(items) if !items.is_empty() => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    indent(out, depth + 1);
+                    item.write_pretty(out, depth + 1);
+                }
+                indent(out, depth);
+                out.push(']');
+            }
+            Value::Object(members) if !members.is_empty() => {
+                out.push('{');
+                for (index, (name, value)) in members.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    indent(out, depth + 1);
+                    push_string(out, name);
+                    out.push_str(": ");
+                    value.write_pretty(out, depth + 1);
+                }
+                indent(out, depth);
+                out.push('}');
+            }
+            other => other.write(out),
+        }
+    }
+
+    /// The member `key` of an object, to change.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        match self {
+            Value::Object(members) => members
+                .iter_mut()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    /// Sets the member `key` of an object, keeping its place when it exists.
+    pub fn set(&mut self, key: &str, value: Value) {
+        if let Value::Object(members) = self {
+            match members.iter_mut().find(|(name, _)| name == key) {
+                Some((_, existing)) => *existing = value,
+                None => members.push((key.to_string(), value)),
+            }
+        }
+    }
+
+    /// Removes the member `key` of an object. Says whether it was there.
+    pub fn remove(&mut self, key: &str) -> bool {
+        match self {
+            Value::Object(members) => {
+                let before = members.len();
+                members.retain(|(name, _)| name != key);
+                members.len() != before
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Appends any text as a JSON string.
 pub fn push_string(out: &mut String, value: &str) {
     out.push('"');

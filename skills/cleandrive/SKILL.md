@@ -45,7 +45,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
 | Whether there is room before you write something large yourself (an install, a build, a download) | `guard --json` on the drive you will write to | one line: free, required, ok; if not ok, stop and tell the user |
-| To stop agents from filling the disk | `guard`, set up as a hook by the user | point to the hook settings in docs/guard.md; never edit the user's agent settings yourself unless asked |
+| To stop agents from filling the disk, or to connect CleanDrive to their agent | `setup <agent> --json` (a dry run) | the changes it lists; the user runs it with `--confirm`, or you do when they ask you to |
 | To always keep a folder, never search one, change the idle period, or set a size budget | `policy` to show what is in force; the user edits `.cleandrive.toml` | show the exact lines to add (see docs/policy.md); write the file only when the user asks you to |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` and `windows` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |

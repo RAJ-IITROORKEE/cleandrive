@@ -17,7 +17,7 @@ use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
     agents, caches, compress, diff, duplicates, guard, history, mcp, plan, policy, removal, report,
-    repos, scope, survey, toolchains, virtualdisks, volume, walk, winspace,
+    repos, scope, setup, survey, toolchains, virtualdisks, volume, walk, winspace,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -49,6 +49,7 @@ Usage:
   cleandrive guard --hook warn|block [options]
   cleandrive policy --json [<folder>] [--check-budgets] [--max-seconds N]
   cleandrive mcp [--allow FOLDER]... [--allow-removal]
+  cleandrive setup <claude|codex|opencode|all>... --json [options]
   cleandrive --version
   cleandrive --help
 
@@ -284,6 +285,25 @@ policy
   option is given; a folder it keeps is never tier 1 and never planned; a
   folder it ignores is not searched by dev scan, projects, plan and repos.
   A policy file that cannot be read stops those scans with the file and line.
+
+setup
+  Connects CleanDrive to Claude Code, Codex or OpenCode: adds the MCP
+  server, installs the Agent Skill, and adds the free-space guard as hooks
+  (Claude Code and Codex). Without --confirm it only shows the changes.
+  Each changed file is first copied next to itself as a backup; a file that
+  is not plain JSON is left alone and the lines to add are shown instead.
+
+  --project FOLDER    Set up this project instead of your user settings.
+  --allow FOLDER      Limit the MCP server to this folder. May be repeated.
+  --allow-removal     Also give the server the apply, restore and
+                      compress_apply tools.
+  --no-mcp, --no-skill, --no-hooks
+                      Leave that part out.
+  --min-free-gb N     The guard hook blocks shell commands below N GB free,
+                      0 to 1000000 (default 2).
+  --remove            Take the changes out again; the skill folder goes to
+                      the Recycle Bin.
+  --confirm           Really write.
 
 mcp
   Serves the commands above as tools of a Model Context Protocol server on
@@ -695,6 +715,7 @@ enum Request {
     Guard(GuardArguments),
     Policy(PolicyArguments),
     Compress(CompressArguments),
+    Setup(SetupArguments),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -738,6 +759,19 @@ struct GuardArguments {
     rule: guard::Rule,
     history: Option<OsString>,
     hook: Option<HookMode>,
+}
+
+struct SetupArguments {
+    agents: Vec<setup::Agent>,
+    project: Option<OsString>,
+    allow: Vec<OsString>,
+    allow_removal: bool,
+    mcp: bool,
+    skill: bool,
+    hooks: bool,
+    min_free_gb: u64,
+    remove: bool,
+    confirm: bool,
 }
 
 struct CompressArguments {
@@ -851,6 +885,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Guard(arguments)) => run_guard(&arguments),
         Ok(Request::Policy(arguments)) => show_policy(&arguments, started),
         Ok(Request::Compress(arguments)) => run_compress(&arguments, started),
+        Ok(Request::Setup(arguments)) => run_setup(&arguments),
         // A mistake in a hook's command must not block the agent's tools.
         Err(reason) if is_hook(arguments) => {
             Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}"))
@@ -907,6 +942,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("guard"), ..] => parse_guard(&arguments[1..]).map(Request::Guard),
         [Some("policy"), ..] => parse_policy(&arguments[1..]).map(Request::Policy),
         [Some("compress"), ..] => parse_compress(&arguments[1..]).map(Request::Compress),
+        [Some("setup"), ..] => parse_setup(&arguments[1..]).map(Request::Setup),
         _ => Err("unsupported arguments"),
     }
 }
@@ -1583,6 +1619,85 @@ fn parse_compress(arguments: &[OsString]) -> Result<CompressArguments, &'static 
     }
     if parsed.confirm && parsed.mode == compress::Mode::Estimate {
         return Err("--confirm goes with --apply or --undo");
+    }
+    Ok(parsed)
+}
+
+fn parse_setup(arguments: &[OsString]) -> Result<SetupArguments, &'static str> {
+    let mut parsed = SetupArguments {
+        agents: Vec::new(),
+        project: None,
+        allow: Vec::new(),
+        allow_removal: false,
+        mcp: true,
+        skill: true,
+        hooks: true,
+        min_free_gb: 2,
+        remove: false,
+        confirm: false,
+    };
+    let mut json = false;
+    let mut seen: Vec<String> = Vec::new();
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        let Some(word) = argument.to_str() else {
+            return Err("setup takes agent names and options");
+        };
+        if word.starts_with("--") && word != "--allow" {
+            if seen.iter().any(|known| known == word) {
+                return Err("an option of setup was given twice");
+            }
+            seen.push(word.to_string());
+        }
+        let mut add = |agent: setup::Agent| {
+            if !parsed.agents.contains(&agent) {
+                parsed.agents.push(agent);
+            }
+        };
+        match word {
+            "claude" => add(setup::Agent::Claude),
+            "codex" => add(setup::Agent::Codex),
+            "opencode" => add(setup::Agent::OpenCode),
+            "all" => {
+                add(setup::Agent::Claude);
+                add(setup::Agent::Codex);
+                add(setup::Agent::OpenCode);
+            }
+            "--json" => json = true,
+            "--confirm" => parsed.confirm = true,
+            "--remove" => parsed.remove = true,
+            "--allow-removal" => parsed.allow_removal = true,
+            "--no-mcp" => parsed.mcp = false,
+            "--no-skill" => parsed.skill = false,
+            "--no-hooks" => parsed.hooks = false,
+            "--project" => {
+                parsed.project = Some(text_value(&mut remaining, "--project needs a folder")?)
+            }
+            "--allow" => parsed
+                .allow
+                .push(text_value(&mut remaining, "--allow needs a folder")?),
+            "--min-free-gb" => {
+                parsed.min_free_gb = remaining
+                    .next()
+                    .and_then(|text| whole_number(text, 0, 1_000_000))
+                    .ok_or("--min-free-gb needs a whole number from 0 to 1000000")?;
+            }
+            _ => return Err("setup takes claude, codex, opencode or all, and its options"),
+        }
+    }
+    if parsed.agents.is_empty() {
+        return Err("setup needs an agent: claude, codex, opencode or all");
+    }
+    if !json {
+        return Err("setup needs --json; it is the only output format in this preview");
+    }
+    if !(parsed.mcp || parsed.skill || parsed.hooks) {
+        return Err(
+            "setup has nothing to do when --no-mcp, --no-skill and --no-hooks are all given",
+        );
+    }
+    if parsed.remove && (!parsed.allow.is_empty() || parsed.allow_removal) {
+        return Err("setup --remove takes no --allow or --allow-removal");
     }
     Ok(parsed)
 }
@@ -2444,6 +2559,66 @@ fn run_compress(arguments: &CompressArguments, started: Instant) -> Answer {
         Ok(document) => Answer::report(document),
         Err(reason) => refused(&reason),
     }
+}
+
+fn run_setup(arguments: &SetupArguments) -> Answer {
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: nothing was set up: {reason}"),
+        )
+    };
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+    else {
+        return refused("USERPROFILE is not set");
+    };
+    let project = match &arguments.project {
+        Some(folder) => match scope::resolve_root(folder) {
+            Ok(folder) => Some(folder),
+            Err(refusal) => {
+                return refused(&format!("the project was refused: {}", refusal.reason()));
+            }
+        },
+        None => None,
+    };
+    let mut allow = Vec::new();
+    for folder in &arguments.allow {
+        match path::absolute(folder) {
+            Ok(folder) if folder.is_dir() => {
+                let folder: PathBuf = folder.components().collect();
+                allow.push(folder.to_string_lossy().into_owned());
+            }
+            _ => return refused("a folder given with --allow does not exist"),
+        }
+    }
+    let Ok(executable) = std::env::current_exe() else {
+        return refused("the path of this program is not known");
+    };
+    let environment_folder = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute())
+    };
+    let options = setup::Options {
+        agents: arguments.agents.clone(),
+        project,
+        allow,
+        allow_removal: arguments.allow_removal,
+        mcp: arguments.mcp,
+        skill: arguments.skill,
+        hooks: arguments.hooks,
+        min_free_gb: arguments.min_free_gb,
+        remove: arguments.remove,
+        confirm: arguments.confirm,
+        executable,
+        codex_home: environment_folder("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+        config_home: environment_folder("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
+        home,
+        as_of_unix: now_unix(),
+    };
+    Answer::report(setup::run(&options))
 }
 
 /// The answer for a finished report, after saving it when `--save` asked.

@@ -126,6 +126,20 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn SHQueryRecycleBinW(root: *const u16, info: *mut RecycleBinInfo) -> i32;
+    fn SHFileOperationW(operation: *mut FileOperation) -> i32;
+}
+
+/// `SHFILEOPSTRUCTW`.
+#[repr(C)]
+struct FileOperation {
+    window: *mut c_void,
+    function: u32,
+    from: *const u16,
+    to: *const u16,
+    flags: u16,
+    aborted: i32,
+    name_mappings: *mut c_void,
+    progress_title: *const u16,
 }
 
 #[link(name = "rstrtmgr")]
@@ -738,4 +752,35 @@ pub fn wof_compress(path: &Path, algorithm: WofAlgorithm) -> Result<(), WofRefus
 /// Decompresses a file that Windows' file compression compressed.
 pub fn wof_decompress(path: &Path) -> Result<(), WofRefusal> {
     wof_control(path, FSCTL_DELETE_EXTERNAL_BACKING, &[])
+}
+
+/// Moves a file or folder into the Recycle Bin the way Explorer does, so
+/// that it can be restored from there. Asks nothing and shows nothing.
+pub fn move_to_recycle_bin(path: &Path) -> Result<(), ()> {
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+    // The list of paths ends with two NULs.
+    let mut from: Vec<u16> = path.to_str().ok_or(())?.encode_utf16().collect();
+    from.extend([0, 0]);
+    let mut operation = FileOperation {
+        window: ptr::null_mut(),
+        function: FO_DELETE,
+        from: from.as_ptr(),
+        to: ptr::null(),
+        flags: FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI,
+        aborted: 0,
+        name_mappings: ptr::null_mut(),
+        progress_title: ptr::null(),
+    };
+    // SAFETY: `operation` is a valid `SHFILEOPSTRUCTW` whose `from` list
+    // outlives the call.
+    let status = unsafe { SHFileOperationW(&raw mut operation) };
+    if status == 0 && operation.aborted == 0 {
+        Ok(())
+    } else {
+        Err(())
+    }
 }

@@ -68,6 +68,7 @@ mod report;
 mod repos;
 mod rules;
 mod scope;
+mod setup;
 mod sha1;
 mod sha256;
 mod survey;

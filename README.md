@@ -33,6 +33,7 @@ CleanDrive answers these questions, and stops there:
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
 | How fast is each drive filling, and when will it run out? | `cleandrive snapshot` (or `schedule`), then `cleandrive trend` |
 | Can my agent stop before the disk fills up mid-task? | `cleandrive guard`, as an agent hook |
+| How do I connect it to Claude Code, Codex or OpenCode? | `cleandrive setup` |
 | Can I tell it what to keep, what to skip, and how big a folder may get? | a `.cleandrive.toml` policy file; `cleandrive policy` |
 | Exactly which folders could go, for me to decide on? | `cleandrive plan` |
 
@@ -203,8 +204,11 @@ There are two ways in, and they work together.
 **As tools, through MCP.** `cleandrive mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. The agent calls `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `diff`, `trend`, `guard` and `policy` as tools that only read, and needs no shell; `save_report` writes one new report file and `snapshot` adds files to CleanDrive's history folder. `apply` and `restore` exist only on a server started with `--allow-removal`. A scan that is given no time budget gets 50 seconds. With `--allow`, the server only accepts paths inside the folders you name, whatever the agent asks for. See [docs/mcp.md](docs/mcp.md).
 
 ```powershell
-claude mcp add cleandrive -- cleandrive mcp --allow D:/work
+cleandrive setup claude --allow D:/work --json            # shows what it would add
+cleandrive setup claude --allow D:/work --json --confirm  # adds the server, the skill and the guard hooks
 ```
+
+`setup` does the same for `codex` and `opencode` (or `all`), backs up every file it changes, and `--remove --confirm` takes it out again. See [docs/setup.md](docs/setup.md).
 
 **As a skill.** [skills/cleandrive/](skills/cleandrive/) is an [Agent Skill](https://agentskills.io) for Claude Code, Codex, OpenCode and other agents that load skills. It tells the agent which command answers which question and how to present the result. It needs the `cleandrive` executable on `PATH`, or the MCP tools above.
 
@@ -338,6 +342,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/history.md](docs/history.md) | `snapshot`, `trend` and `schedule`: free space over time, fill rate, the scheduled task |
 | [docs/guard.md](docs/guard.md) | `guard`: thresholds, hook modes, Claude Code and Codex settings |
 | [docs/policy.md](docs/policy.md) | `.cleandrive.toml`: keep, ignore, periods, budgets; `cleandrive policy` |
+| [docs/setup.md](docs/setup.md) | `setup`: the MCP server, skill and guard hooks for Claude Code, Codex and OpenCode |
 | [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the tools, limiting it to folders, protocol details |
 | [docs/field-test-2026-12-13.md](docs/field-test-2026-12-13.md) | The runs on real drives: numbers, checks, and what they found wrong |
 | [docs/research.md](docs/research.md) | Design research: prior tools, Windows scanning, agent safety |
