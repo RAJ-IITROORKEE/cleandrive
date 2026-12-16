@@ -55,6 +55,7 @@ Every tool returns one text item: the same JSON report the command of the same n
 | Tool | Runs | Arguments |
 | --- | --- | --- |
 | `volumes` | [`volumes`](volumes.md) | none |
+| `explain` | [`explain`](explain.md) | `path`*, `max_seconds` |
 | `usage` | [`usage`](usage.md) | `folder`*, `top`, `stale_days`, `folder_depth`, `max_seconds` |
 | `dev_scan` | [`dev scan`](dev-scan.md) | `folder`*, `top`, `inactive_days`, `depth`, `max_seconds` |
 | `projects` | [`projects`](projects.md) | `folder`*, `top`, `inactive_days`, `depth`, `max_seconds` |

@@ -812,3 +812,48 @@ impl Meter<'_> {
         Some(location)
     }
 }
+
+/// What a path is to the caches report: a known cache, or a tool folder in
+/// the user profile, when it is one or lies inside one.
+pub struct Identity {
+    pub id: &'static str,
+    pub kind: &'static str,
+    pub description: &'static str,
+    /// How the owner clears it; empty for a tool folder.
+    pub clear_with: &'static str,
+    pub location: PathBuf,
+    /// A tool folder that holds keys or credentials.
+    pub sensitive: bool,
+}
+
+pub fn identify(path: &Path) -> Option<Identity> {
+    let bases = Bases::from_environment();
+    for known in &KNOWN {
+        let Some(base) = bases.of(known.base) else {
+            continue;
+        };
+        let location = base.join(known.relative);
+        if crate::scope::within(path, &location) {
+            return Some(Identity {
+                id: known.id,
+                kind: known.kind.as_str(),
+                description: known.description,
+                clear_with: known.clear_with,
+                location,
+                sensitive: false,
+            });
+        }
+    }
+    let profile = bases.profile.as_deref()?;
+    TOOL_FOLDERS.iter().find_map(|tool| {
+        let location = profile.join(tool.name);
+        crate::scope::within(path, &location).then(|| Identity {
+            id: tool.name,
+            kind: Kind::ToolFolder.as_str(),
+            description: tool.description,
+            clear_with: "",
+            location,
+            sensitive: tool.sensitive,
+        })
+    })
+}

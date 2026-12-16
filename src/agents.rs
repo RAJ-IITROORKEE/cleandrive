@@ -404,6 +404,43 @@ fn size_without_git(folder: &Path) -> (u64, u64) {
     (bytes, files)
 }
 
+/// Which coding agent keeps a path, and what kind of part of it the path is.
+pub struct Identity {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub own_cleanup: &'static str,
+    pub location: PathBuf,
+    /// What the part directly below the agent's folder holds, by its name.
+    pub part: Option<&'static str>,
+}
+
+pub fn identify(path: &Path) -> Option<Identity> {
+    for known in &KNOWN {
+        for (kind, relative) in known.folders {
+            let Some(base) = base(*kind) else {
+                continue;
+            };
+            let location = base.join(relative);
+            if !crate::scope::within(path, &location) {
+                continue;
+            }
+            let part = path
+                .strip_prefix(&location)
+                .ok()
+                .and_then(|rest| rest.components().next())
+                .and_then(|first| first.as_os_str().to_str().map(kind_of));
+            return Some(Identity {
+                id: known.id,
+                name: known.name,
+                own_cleanup: known.own_cleanup,
+                location,
+                part,
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::kind_of;

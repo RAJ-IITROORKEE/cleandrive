@@ -31,6 +31,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | The user wants | Run | Write |
 | --- | --- | --- |
 | How full the drives are | `volumes` | section 1 of any report |
+| What one file or folder is, whether it can go, or "is it safe to delete X" | `explain` on that path | the explain answer |
 | Where the space is: biggest folders and files, old files, kinds of file | `usage` | the usage report |
 | Development leftovers: `node_modules`, build output, virtual environments, caches, old builds | `dev scan` | the leftovers report |
 | Which projects hold the leftovers, and which are idle | `projects` | the projects report |
@@ -51,7 +52,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` and `windows` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `compress`, `archive`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply`, `restore`, `compress_apply` and `archive_apply`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `explain`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `compress`, `archive`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply`, `restore`, `compress_apply` and `archive_apply`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -103,6 +104,23 @@ If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `cache
 6. **Write the report** in the format for that command. The JSON fields are explained in [references/report.md](references/report.md); filled-in examples are in [references/output-format.md](references/output-format.md).
 
 Put `-` in a cell that has no value. Write paths relative to the scanned root. When more than one folder or drive was scanned, write the drive table once and the other sections once per scan.
+
+## Explain answer (`explain`)
+
+| Item | Value |
+| --- | --- |
+| Path | `path` (`kind`) |
+| Size | `size_text`, `files` files, idle `idle_days` days |
+| Project | `project.path`, or none |
+| Verdict | **`verdict.risk`** risk: `verdict.suggestion` |
+
+Then one row per fact:
+
+| Source | What it is | What brings it back or clears it | Risk |
+| --- | --- | --- | --- |
+| `source` (`id`) | `detail` | `action` | `risk` |
+
+Never answer "yes, it is safe to delete": give the verdict as a review priority, and for anything that is not `low`, say what to check first (the repository's unsaved work, the toolchain in use, the agent's sessions). For a `low` leftover, offer `plan` on its project; for a cache, show its clear command for the user to run.
 
 ## Leftovers report (`dev scan`)
 

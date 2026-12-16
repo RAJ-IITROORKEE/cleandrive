@@ -128,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 24] = [
+static TOOLS: [Tool; 25] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -136,6 +136,26 @@ static TOOLS: [Tool; 24] = [
                       size, free space and a low-space flag. Call this first.",
         command: &["volumes"],
         parameters: &[],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "explain",
+        title: "What one file or folder is, and how risky removing it would be",
+        description: "Everything CleanDrive knows about one path: a development leftover with \
+                      its tier, a cache, an agent's or tool's folder, a toolchain version, or \
+                      something Windows keeps; its size and age; whether Git tracks it or its \
+                      repository holds unsaved work; whether a policy keeps it; how it comes \
+                      back; and a cautious risk. Reads only.",
+        command: &["explain"],
+        parameters: &[
+            required(
+                "path",
+                Kind::Folder,
+                "Absolute path of the file or folder. Forward slashes are accepted.",
+            ),
+            MAX_SECONDS,
+        ],
         read_only: true,
         removal: false,
     },

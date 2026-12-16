@@ -18,6 +18,7 @@ CleanDrive answers these questions, and stops there:
 | Question | Command |
 | --- | --- |
 | How full is each drive? | `cleandrive volumes` |
+| What is this folder, and can it go? | `cleandrive explain` |
 | Where is the space: which folders and files are the largest, and which large files has nobody written for months? | `cleandrive usage` |
 | Which folders are development leftovers, and how big is each one? | `cleandrive dev scan` |
 | Which of them look regenerable and abandoned, and which need a person to look? | the tiers of `dev scan` |
@@ -89,6 +90,7 @@ Then:
 
 ```powershell
 cleandrive volumes --json                         # how full is each drive
+cleandrive explain "C:/work/shop/node_modules" --json  # what one file or folder is, and how risky removing it is
 cleandrive usage D:/ --json                       # largest folders and files, stale files, kinds of file
 cleandrive dev scan "C:/work/projects" --json     # development leftovers in one folder
 cleandrive projects "C:/work/projects" --json     # one row per project
@@ -162,6 +164,8 @@ Every option, exit status and report field is described in the [documentation](#
 A tier is a review priority, not a verdict. Idle means that no file was written, not that the project is unused, and a copied folder keeps its old dates. The exact rules and their limits are in [docs/dev-scan.md](docs/dev-scan.md#tiers).
 
 ## The other views
+
+**`explain`** answers *what is this, and can it go?* for one path: a leftover with the tier `dev scan` would give it, a known cache with its clear command, an agent's or tool's folder, a toolchain version, something Windows keeps, Git data, tracked or untracked files and unsaved work in its repository, and whether a policy keeps it, with a cautious verdict. See [docs/explain.md](docs/explain.md).
 
 **`usage`** judges nothing. It walks everything it may read and ranks it: the largest folders with their share of the total and the age of their newest file, the largest files, the largest files not written for 180 days (`--stale-days` changes that), and totals for thirteen kinds of file such as video, archive, installer, disk image and model. Unlike `dev scan` it also measures Windows, installed software and tool folders, because that is often where the space went; those rows are marked `protected` and are never offered as stale. See [docs/usage.md](docs/usage.md).
 
@@ -329,6 +333,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | Path | Contents |
 | --- | --- |
 | [docs/volumes.md](docs/volumes.md) | `volumes`: the report and its fields |
+| [docs/explain.md](docs/explain.md) | `explain`: what one path is, the facts and the verdict |
 | [docs/usage.md](docs/usage.md) | `usage`: options, what is measured, file categories, every report field |
 | [docs/dev-scan.md](docs/dev-scan.md) | `dev scan`: options, exit statuses, protected locations, tiers, every report field |
 | [docs/projects.md](docs/projects.md) | `projects`: what a project is, every report field |

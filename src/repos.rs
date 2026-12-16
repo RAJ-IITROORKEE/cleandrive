@@ -843,6 +843,37 @@ fn read_text(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// How many files at or below `relative` (a path inside the repository,
+/// with `/`) the Git index of the repository at `root` tracks. `None` when
+/// the index cannot be read.
+pub fn tracked_files(root: &Path, relative: &str) -> Option<u64> {
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        // A worktree or submodule: `.git` is a file naming the real folder.
+        let text = fs::read_to_string(&dot_git).ok()?;
+        let named = text.strip_prefix("gitdir:")?.trim();
+        let named = Path::new(named);
+        if named.is_absolute() {
+            named.to_path_buf()
+        } else {
+            root.join(named)
+        }
+    };
+    let (entries, _) = read_index(&git_dir.join("index")).ok()?;
+    let relative = relative.trim_matches('/');
+    let prefix = format!("{relative}/");
+    Some(
+        entries
+            .iter()
+            .filter(|entry| {
+                relative.is_empty() || entry.path == relative || entry.path.starts_with(&prefix)
+            })
+            .count() as u64,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Rules, glob_matches, ignored, parse_index};

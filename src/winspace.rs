@@ -544,3 +544,152 @@ fn write(rows: &[Row], storage_sense: Option<bool>, system_drive: &str, as_of_un
     out.push_str("}\n");
     out
 }
+
+/// What a path is among the things Windows keeps: its id, the tool that
+/// clears it, and whether it may ever be cleared by hand.
+pub struct Identity {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub clear_with: &'static str,
+    pub never_by_hand: bool,
+}
+
+pub fn identify(path: &Path) -> Option<Identity> {
+    let system_drive = std::env::var("SystemDrive")
+        .ok()
+        .filter(|drive| drive.len() == 2 && drive.ends_with(':'))
+        .unwrap_or_else(|| "C:".to_string());
+    let system_root = environment_folder("SystemRoot")
+        .unwrap_or_else(|| PathBuf::from(format!("{system_drive}\\Windows")));
+    let drive_root = PathBuf::from(format!("{system_drive}\\"));
+    let mut places: Vec<(PathBuf, Identity)> = vec![
+        (
+            drive_root.join("Windows.old"),
+            Identity {
+                id: "windows_old",
+                name: "Previous Windows installation",
+                clear_with: "Settings > System > Storage > Temporary files > Previous Windows installation(s)",
+                never_by_hand: true,
+            },
+        ),
+        (
+            drive_root.join("hiberfil.sys"),
+            Identity {
+                id: "hibernation_file",
+                name: "Hibernation file",
+                clear_with: "powercfg /hibernate off in an administrator terminal",
+                never_by_hand: true,
+            },
+        ),
+        (
+            drive_root.join("pagefile.sys"),
+            Identity {
+                id: "page_file",
+                name: "Page file",
+                clear_with: "Windows manages it (Virtual memory settings)",
+                never_by_hand: true,
+            },
+        ),
+        (
+            drive_root.join("swapfile.sys"),
+            Identity {
+                id: "swap_file",
+                name: "Swap file",
+                clear_with: "Windows manages it",
+                never_by_hand: true,
+            },
+        ),
+        (
+            system_root.join("SoftwareDistribution").join("Download"),
+            Identity {
+                id: "update_cache",
+                name: "Windows Update downloads",
+                clear_with: "Settings > System > Storage > Temporary files > Windows Update Cleanup",
+                never_by_hand: true,
+            },
+        ),
+        (
+            system_root.join("Installer"),
+            Identity {
+                id: "installer_cache",
+                name: "Windows Installer cache",
+                clear_with: "nothing: uninstall programs instead",
+                never_by_hand: true,
+            },
+        ),
+        (
+            system_root.join("WinSxS"),
+            Identity {
+                id: "component_store",
+                name: "Component store (WinSxS)",
+                clear_with: "Dism /Online /Cleanup-Image /StartComponentCleanup (administrator)",
+                never_by_hand: true,
+            },
+        ),
+        (
+            system_root.join("Minidump"),
+            Identity {
+                id: "minidumps",
+                name: "Small memory dumps",
+                clear_with: "Settings > System > Storage > Temporary files",
+                never_by_hand: true,
+            },
+        ),
+        (
+            system_root.join("MEMORY.DMP"),
+            Identity {
+                id: "memory_dump",
+                name: "Full memory dump",
+                clear_with: "Settings > System > Storage > Temporary files",
+                never_by_hand: true,
+            },
+        ),
+        (
+            system_root.join("Temp"),
+            Identity {
+                id: "windows_temp",
+                name: "Windows temporary files",
+                clear_with: "Disk Cleanup > Clean up system files",
+                never_by_hand: true,
+            },
+        ),
+    ];
+    if let Some(temp) = environment_folder("TEMP") {
+        places.push((
+            temp,
+            Identity {
+                id: "user_temp",
+                name: "Temporary files",
+                clear_with: "Settings > System > Storage > Temporary files, or Storage Sense",
+                never_by_hand: true,
+            },
+        ));
+    }
+    if let Some(local) = environment_folder("LOCALAPPDATA") {
+        places.push((
+            local.join("CrashDumps"),
+            Identity {
+                id: "crash_dumps",
+                name: "Program crash dumps",
+                clear_with: "delete them in Explorer once nobody needs them",
+                never_by_hand: false,
+            },
+        ));
+    }
+    if path
+        .components()
+        .nth(1)
+        .is_some_and(|second| second.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+    {
+        return Some(Identity {
+            id: "recycle_bin",
+            name: "Recycle Bin",
+            clear_with: "Explorer: restore or empty the Recycle Bin",
+            never_by_hand: false,
+        });
+    }
+    places
+        .into_iter()
+        .find(|(place, _)| crate::scope::within(path, place))
+        .map(|(_, identity)| identity)
+}

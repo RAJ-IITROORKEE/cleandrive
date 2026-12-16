@@ -163,3 +163,12 @@ fn names_a_stream(path: &Path) -> bool {
         _ => false,
     })
 }
+
+/// Whether `path` is `folder` or lies inside it, comparing as Windows does:
+/// without regard to letter case, whole names only.
+pub fn within(path: &Path, folder: &Path) -> bool {
+    let path = path.to_string_lossy().to_lowercase();
+    let folder = folder.to_string_lossy().to_lowercase();
+    let folder = folder.trim_end_matches('\\');
+    path == folder || (path.starts_with(folder) && path[folder.len()..].starts_with('\\'))
+}

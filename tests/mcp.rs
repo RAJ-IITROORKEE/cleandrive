@@ -185,6 +185,7 @@ fn the_tools_are_listed_with_a_schema_each() {
         names,
         [
             "volumes",
+            "explain",
             "usage",
             "dev_scan",
             "projects",
@@ -231,7 +232,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "{name}"
         );
     }
-    let usage = &tools[1];
+    let usage = &tools[2];
     assert_eq!(
         usage.get("inputSchema").get("properties").keys(),
         ["folder", "top", "stale_days", "folder_depth", "max_seconds"]

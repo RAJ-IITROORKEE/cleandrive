@@ -16,8 +16,9 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, archive, caches, compress, diff, duplicates, guard, history, mcp, plan, policy,
-    removal, report, repos, scope, setup, survey, toolchains, virtualdisks, volume, walk, winspace,
+    agents, archive, caches, compress, diff, duplicates, explain, guard, history, mcp, plan,
+    policy, removal, report, repos, scope, setup, survey, toolchains, virtualdisks, volume, walk,
+    winspace,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -27,6 +28,7 @@ CleanDrive (read-only preview)
 
 Usage:
   cleandrive volumes --json
+  cleandrive explain <path> --json [--max-seconds N]
   cleandrive usage <folder> --json [options]
   cleandrive dev scan <folder> --json [options]
   cleandrive projects <folder> --json [options]
@@ -61,6 +63,14 @@ followed.
 volumes
   Lists every drive letter with its kind. Fixed drives also get their label,
   file system, total, free and available bytes, and a low-space flag.
+
+explain
+  Everything CleanDrive knows about one file or folder: what it is (a
+  development leftover with its tier, a cache, an agent's or a tool's
+  folder, a toolchain version, something Windows keeps), how big and old it
+  is, whether Git tracks it or it sits in a repository with unsaved work,
+  whether a policy keeps it, how it comes back, and a cautious risk: low,
+  medium or high. Reads only. Takes a file or a folder, protected or not.
 
 usage
   Shows where the space is: the largest folders, the largest files, large
@@ -735,6 +745,7 @@ enum Request {
     Compress(CompressArguments),
     Setup(SetupArguments),
     Archive(ArchiveArguments),
+    Explain(OsString, Option<u64>),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -917,6 +928,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Compress(arguments)) => run_compress(&arguments, started),
         Ok(Request::Setup(arguments)) => run_setup(&arguments),
         Ok(Request::Archive(arguments)) => run_archive(&arguments, started),
+        Ok(Request::Explain(path, max_seconds)) => run_explain(&path, max_seconds, started),
         // A mistake in a hook's command must not block the agent's tools.
         Err(reason) if is_hook(arguments) => {
             Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}"))
@@ -975,6 +987,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("compress"), ..] => parse_compress(&arguments[1..]).map(Request::Compress),
         [Some("setup"), ..] => parse_setup(&arguments[1..]).map(Request::Setup),
         [Some("archive"), ..] => parse_archive(&arguments[1..]).map(Request::Archive),
+        [Some("explain"), ..] => parse_explain(&arguments[1..]),
         _ => Err("unsupported arguments"),
     }
 }
@@ -1801,6 +1814,39 @@ fn parse_archive(arguments: &[OsString]) -> Result<ArchiveArguments, &'static st
         );
     }
     Ok(parsed)
+}
+
+fn parse_explain(arguments: &[OsString]) -> Result<Request, &'static str> {
+    let (mut path, mut max_seconds, mut json, mut options_ended) = (None, None, false, false);
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        match argument
+            .to_str()
+            .filter(|text| !options_ended && text.starts_with('-'))
+        {
+            Some("--") => options_ended = true,
+            Some("--json") if !json => json = true,
+            Some("--max-seconds") if max_seconds.is_none() => {
+                max_seconds = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, MAX_SECONDS.min, MAX_SECONDS.max))
+                        .ok_or(MAX_SECONDS.problem)?,
+                );
+            }
+            Some(_) => return Err("explain takes a path, --json and optionally --max-seconds N"),
+            None => {
+                if path.replace(argument.clone()).is_some() {
+                    return Err("explain takes exactly one path");
+                }
+            }
+        }
+    }
+    let path = path.ok_or("explain needs a file or folder")?;
+    if !json {
+        return Err("explain needs --json; it is the only output format in this preview");
+    }
+    Ok(Request::Explain(path, max_seconds))
 }
 
 /// Reads an option's value: decimal digits only, within the range.
@@ -2775,6 +2821,42 @@ fn run_archive(arguments: &ArchiveArguments, started: Instant) -> Answer {
         available,
     };
     match archive::run(&request) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => refused(&reason),
+    }
+}
+
+fn run_explain(path: &OsString, max_seconds: Option<u64>, started: Instant) -> Answer {
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: the path cannot be explained: {reason}"),
+        )
+    };
+    let Ok(absolute) = path::absolute(path) else {
+        return refused("the path cannot be used");
+    };
+    let absolute: PathBuf = absolute.components().collect();
+    let local = absolute
+        .to_str()
+        .and_then(|text| text.as_bytes().first().copied())
+        .filter(u8::is_ascii_alphabetic)
+        .and_then(|letter| volume::drive_kind(letter.to_ascii_uppercase()))
+        .is_some_and(volume::DriveKind::is_local);
+    if !local
+        || absolute
+            .to_str()
+            .is_none_or(|text| text.get(1..2) != Some(":"))
+    {
+        return refused("only a path on a lettered local drive is explained");
+    }
+    let request = explain::Request {
+        path: absolute,
+        as_of_unix: now_unix(),
+        deadline: Deadline::after(started, max_seconds.unwrap_or(60)),
+        workers: default_workers(),
+    };
+    match explain::run(&request) {
         Ok(document) => Answer::report(document),
         Err(reason) => refused(&reason),
     }

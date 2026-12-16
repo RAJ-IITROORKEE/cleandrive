@@ -56,6 +56,7 @@ mod compress;
 mod diff;
 mod duplicates;
 mod entry;
+mod explain;
 mod gitobject;
 mod guard;
 mod history;

@@ -568,6 +568,37 @@ fn size(folder: &Path, deadline: Deadline) -> (u64, u64, u64) {
     (bytes, files, newest)
 }
 
+/// Which family of toolchain versions a path belongs to.
+pub struct Identity {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub uninstall: &'static str,
+    pub location: PathBuf,
+    /// The folder directly below the family's location: usually a version.
+    pub version: Option<String>,
+}
+
+pub fn identify(path: &Path) -> Option<Identity> {
+    FAMILIES.iter().find_map(|family| {
+        let location = base(family.base)?.join(family.relative);
+        if !crate::scope::within(path, &location) {
+            return None;
+        }
+        let version = path
+            .strip_prefix(&location)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .map(|first| first.as_os_str().to_string_lossy().into_owned());
+        Some(Identity {
+            id: family.id,
+            name: family.name,
+            uninstall: family.uninstall,
+            location,
+            version,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{compare_versions, split_extension};
