@@ -16,8 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, caches, diff, duplicates, mcp, plan, removal, report, repos, scope, survey, volume,
-    walk,
+    agents, caches, diff, duplicates, mcp, plan, removal, report, repos, scope, survey,
+    virtualdisks, volume, walk,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -34,6 +34,7 @@ Usage:
   cleandrive plan <folder> --json [options]
   cleandrive caches --json [options]
   cleandrive agents --json [options]
+  cleandrive virtual --json [--max-seconds N]
   cleandrive duplicates <folder> --json [options]
   cleandrive diff <older report> <newer report> --json [--top N]
   cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
@@ -116,6 +117,12 @@ agents
   Gemini CLI, OpenCode and others): size, largest parts by kind, largest
   files, and the Git state of every worktree they made. Takes no folder.
   --top N lists the N largest agents (default 30, 0 for all).
+
+virtual
+  Virtual disks of WSL distributions and Docker Desktop, with their size on
+  Windows, whether they are sparse, and how their owner compacts them; and
+  what the Docker engine says its images, containers, volumes and build cache
+  take. Takes no folder. Runs no wsl or docker command.
 
 duplicates
   Finds files with exactly the same bytes: the same size and the same
@@ -443,6 +450,16 @@ const AGENTS: Command = Command {
     no_json: "agents needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for agents",
 };
+const VIRTUAL: Command = Command {
+    flags: &[&AS_OF, &MAX_SECONDS],
+    places: 0,
+    saves: true,
+    includes: false,
+    too_many_places: "virtual takes no folder",
+    too_few_places: "",
+    no_json: "virtual needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for virtual",
+};
 const DIFF: Command = Command {
     flags: &[&TOP_TARGETS],
     places: 2,
@@ -519,6 +536,7 @@ enum Request {
     Repos(Given),
     Caches(Given),
     Agents(Given),
+    Virtual(Given),
     Diff(Given),
     Apply(ApplyArguments),
     Restore(RestoreArguments),
@@ -605,6 +623,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Repos(given)) => list_repos(&given),
         Ok(Request::Caches(given)) => measure_caches(&given),
         Ok(Request::Agents(given)) => measure_agents(&given),
+        Ok(Request::Virtual(given)) => measure_virtual(&given),
         Ok(Request::Diff(given)) => compare_reports(&given),
         Ok(Request::Apply(arguments)) => apply(&arguments),
         Ok(Request::Restore(arguments)) => restore(&arguments),
@@ -641,6 +660,9 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         }
         [Some("agents"), ..] => {
             parse_command(&AGENTS, &arguments[1..], started).map(Request::Agents)
+        }
+        [Some("virtual"), ..] => {
+            parse_command(&VIRTUAL, &arguments[1..], started).map(Request::Virtual)
         }
         [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
         [Some("apply"), ..] => parse_apply(&arguments[1..]).map(Request::Apply),
@@ -1113,6 +1135,13 @@ fn measure_agents(given: &Given) -> Answer {
         deadline: given.deadline(),
     });
     finish(given, report::agents(&settings, &outcome))
+}
+
+fn measure_virtual(given: &Given) -> Answer {
+    // The Docker engine is given at most this long to answer.
+    let wait = std::time::Duration::from_secs(given.max_seconds().unwrap_or(30).clamp(1, 120));
+    let outcome = virtualdisks::measure(wait);
+    finish(given, report::virtual_disks(given.as_of_unix(), &outcome))
 }
 
 fn usage(given: &Given) -> Answer {

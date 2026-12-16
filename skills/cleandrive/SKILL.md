@@ -37,12 +37,13 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | Whether a project or an agent's worktree holds uncommitted, unpushed or stashed work | `repos` | the repositories report |
 | What package managers, browsers, editors and coding agents keep in the user profile | `caches` | the caches report |
 | How much coding agents keep, and whether their worktrees hold unsaved work | `agents` | the agents report |
+| How big WSL and Docker disks have grown | `virtual` | the virtual disks report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -507,6 +508,16 @@ Then one table of every worktree with `summary` other than `clean-and-pushed`: p
 | **Look closer** | any other agent row | Name the largest part and what to check in the agent itself, and `own_cleanup` when there is one. |
 
 Never suggest removing an agent's folder or a part of it, and never edit an agent's settings yourself.
+
+## Virtual disks report (`virtual`)
+
+| # | Disk | Owner | Size | Really takes | Sparse | Idle | How its owner compacts it |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `name` (`path`) | `owner` | `size_text` | `allocated_text` | yes / no | `idle_days` days | `compact_with` |
+
+Then one table for Docker when `docker.state` is `running`: images, containers, volumes and build cache with `count`, `active`, `bytes_text` and `reclaimable_text`, and `clear_with` beneath it. If the state is anything else, say it in one line.
+
+Say that the size is what Windows sees, that how much Linux still uses is not visible from Windows, and that compacting and pruning are the user's steps. Never run `wsl`, `docker`, `diskpart` or `Optimize-VHD` yourself.
 
 ## Changes report (`diff`)
 

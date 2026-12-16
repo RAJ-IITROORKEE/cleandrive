@@ -38,6 +38,7 @@
 //! - `json`: reading JSON, for saved reports and for MCP requests.
 //! - `diff`: what changed between two saved reports.
 //! - `mcp`: the same commands as tools of a Model Context Protocol server.
+//! - `virtualdisks`: WSL and Docker virtual disks, and Docker's own usage.
 //! - `volume`: drive kinds, free space and file identity. The only module
 //!   that calls Windows directly, and the only one allowed to use `unsafe`.
 
@@ -67,6 +68,7 @@ mod sha256;
 mod survey;
 mod system;
 mod tier;
+mod virtualdisks;
 mod volume;
 mod walk;
 

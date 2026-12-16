@@ -127,7 +127,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 13] = [
+static TOOLS: [Tool; 14] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -297,6 +297,18 @@ static TOOLS: [Tool; 13] = [
             optional("top", whole("--top", 0, 1_000_000), TOP),
             MAX_SECONDS,
         ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "virtual",
+        title: "WSL and Docker disks",
+        description: "Virtual disks of WSL distributions and Docker Desktop with their size \
+                      on Windows and how to compact them, and what the Docker engine says its \
+                      images, containers, volumes and build cache take. Runs no wsl or docker \
+                      command.",
+        command: &["virtual"],
+        parameters: &[MAX_SECONDS],
         read_only: true,
         removal: false,
     },
@@ -928,7 +940,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
     let mut words: Vec<OsString> = command.iter().map(OsString::from).collect();
     let scans = !matches!(
         command.as_slice(),
-        ["volumes"] | ["diff"] | ["apply"] | ["restore"]
+        ["volumes"] | ["diff"] | ["apply"] | ["restore"] | ["virtual"]
     );
     words.push(OsString::from("--json"));
     words.extend(options);

@@ -25,6 +25,7 @@ CleanDrive answers these questions, and stops there:
 | Is there work in a repository that exists nowhere else? | `cleandrive repos` |
 | What do package managers, browsers, editors and coding agents keep in my user profile? | `cleandrive caches` |
 | How much do coding agents keep, and do their worktrees hold unsaved work? | `cleandrive agents` |
+| How big have my WSL and Docker disks grown? | `cleandrive virtual` |
 | Which files exist more than once? | `cleandrive duplicates` |
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
 | Exactly which folders could go, for me to decide on? | `cleandrive plan` |
@@ -88,6 +89,7 @@ cleandrive plan "C:/work/projects" --json --save plan.json   # numbered list of 
 cleandrive apply plan.json --plan-id <id> --items 1,3 --json   # dry run; add --confirm to move them to the Recycle Bin
 cleandrive caches --json                          # tool caches and tool folders in your user profile
 cleandrive agents --json --max-seconds 120        # what Codex, Claude Code, OpenCode and others keep
+cleandrive virtual --json                         # WSL and Docker virtual disks, and Docker's own usage
 cleandrive duplicates "C:/work/projects" --json   # files that hold exactly the same bytes
 cleandrive usage D:/ --json --max-seconds 90      # stop after 90 seconds with what was seen
 ```
@@ -151,6 +153,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 **`caches`** looks where `dev scan` never does. It measures 36 default cache locations of package managers, browsers and editors, says how the owner of each cache clears it, and measures every dot-folder in your user profile, where coding agents keep their data, naming the largest parts of each. On the machine it was first run on, the largest cache was the `Temp` folder at 17.2 GB, and one agent's data folder was 32.8 GB, 20 GB of it working copies of projects. See [docs/caches.md](docs/caches.md).
 
 **`agents`** measures what 14 known coding agents keep in the user profile, splits it into sessions, logs, caches, worktrees and installed parts, names the largest files (on the first machine: a 22.5 GB session database), and reads the Git state of every worktree an agent made. See [docs/agents.md](docs/agents.md).
+
+**`virtual`** finds the virtual disks of WSL distributions (from the registry) and Docker Desktop, with their size on Windows and how their owner compacts them, and asks the Docker engine over its named pipe what its images, containers, volumes and build cache take. A virtual disk grows but does not shrink by itself. See [docs/virtual.md](docs/virtual.md).
 
 **`duplicates`** finds files that hold exactly the same bytes: the same size and the same SHA-256. Files of a size that occurs once are never opened; the others are sampled, and only those that still match are read in full, up to a read budget. Two names of one file (hard links) count once. It reports each group with every copy's path and age, and it does not say which copy to keep, because it cannot know. See [docs/duplicates.md](docs/duplicates.md).
 
@@ -290,6 +294,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/apply.md](docs/apply.md) | `apply` and `restore`: the checks before a move, the Recycle Bin, the log |
 | [docs/caches.md](docs/caches.md) | `caches`: the known locations, tool folders, every report field |
 | [docs/agents.md](docs/agents.md) | `agents`: known agents, parts by kind, worktrees |
+| [docs/virtual.md](docs/virtual.md) | `virtual`: WSL and Docker disks |
 | [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |
 | [docs/mcp.md](docs/mcp.md) | `mcp`: setup, the nine tools, limiting it to folders, protocol details |

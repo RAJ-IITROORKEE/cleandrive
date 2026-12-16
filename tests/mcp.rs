@@ -182,6 +182,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "plan",
             "caches",
             "agents",
+            "virtual",
             "duplicates",
             "diff",
             "save_report"

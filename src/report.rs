@@ -21,6 +21,7 @@ use crate::rules::{self, Rule};
 use crate::sha256;
 use crate::survey::{FileRow, Survey};
 use crate::tier::{self, Clock, Verdict};
+use crate::virtualdisks;
 use crate::volume::Volume;
 use crate::walk::{Limits, Outcome, Project, Tally, Target};
 
@@ -75,6 +76,12 @@ name suggests. An agent's folder holds its settings, sign-in data, session histo
 working copies it made of projects; some of it exists nowhere else. A worktree's summary comes \
 from its .git as repos reads it. own_cleanup is how the agent itself trims what it keeps, when \
 that is documented. Nothing was changed.";
+
+const VIRTUAL_NOTE: &str = "A virtual disk's size is what it takes on Windows; how much of it \
+the distribution or Docker still uses is not visible from Windows. allocated is the space really \
+taken, less than size for a sparse disk. Docker's figures are the engine's own, as docker system \
+df shows them. compact_with and clear_with name the owners' own steps; CleanDrive runs none of \
+them. Nothing was changed.";
 
 /// A duplicate group lists at most this many of its files.
 const MAX_GROUP_FILES: usize = 20;
@@ -1565,6 +1572,91 @@ pub fn agents(settings: &CacheSettings, outcome: &agents::Outcome) -> String {
     json.boolean(outcome.time_limit_reached);
     json.raw(",\n\"note\":");
     json.string(AGENTS_NOTE);
+    json.raw("}\n");
+    json.text
+}
+
+pub fn virtual_disks(as_of_unix: u64, outcome: &virtualdisks::Outcome) -> String {
+    let total = outcome
+        .disks
+        .iter()
+        .fold(0_u64, |sum, disk| sum.saturating_add(disk.size));
+    let docker = &outcome.docker;
+    let mut json = Json::with_capacity(4096);
+    json.raw("{\"schema\":1,\"command\":\"virtual\",\"status\":");
+    json.string(if docker.state == "no-answer" {
+        "partial"
+    } else {
+        "complete"
+    });
+    json.raw(",\"as_of_unix\":");
+    json.number(as_of_unix);
+    json.raw(",\n\"totals\":{\"disks\":");
+    json.number(outcome.disks.len() as u64);
+    json.raw(",\"disk_bytes\":");
+    json.number(total);
+    json.raw(",\"disk_text\":");
+    json.size_text(total);
+    json.raw("},\n\"disks\":[");
+    for (index, disk) in outcome.disks.iter().enumerate() {
+        json.raw(if index == 0 { "\n" } else { ",\n" });
+        json.raw("{\"owner\":");
+        json.string(disk.owner);
+        json.raw(",\"name\":");
+        json.string(&disk.name);
+        json.raw(",\"path\":");
+        json.string(&disk.path.to_string_lossy());
+        json.raw(",\"size\":");
+        json.number(disk.size);
+        json.raw(",\"size_text\":");
+        json.size_text(disk.size);
+        json.raw(",\"allocated\":");
+        json.number_or_null(disk.allocated);
+        json.raw(",\"allocated_text\":");
+        json.size_text_or_null(disk.allocated);
+        json.raw(",\"sparse\":");
+        json.boolean(disk.sparse);
+        json.raw(",\"wsl_version\":");
+        json.number_or_null(disk.wsl_version.map(u64::from));
+        json.raw(",\"idle_days\":");
+        json.number_or_null(tier::idle_days(disk.newest_write, as_of_unix));
+        json.raw(",\"compact_with\":");
+        json.string(if disk.owner == "wsl" {
+            virtualdisks::WSL_COMPACT
+        } else {
+            virtualdisks::DOCKER_COMPACT
+        });
+        json.raw("}");
+    }
+    json.raw(if outcome.disks.is_empty() { "]" } else { "\n]" });
+    json.raw(",\n\"docker\":{\"state\":");
+    json.string(docker.state);
+    for (name, usage) in [
+        ("images", docker.images),
+        ("containers", docker.containers),
+        ("volumes", docker.volumes),
+        ("build_cache", docker.build_cache),
+    ] {
+        json.raw(",\"");
+        json.raw(name);
+        json.raw("\":{\"count\":");
+        json.number(usage.count);
+        json.raw(",\"active\":");
+        json.number(usage.active);
+        json.raw(",\"bytes\":");
+        json.number(usage.bytes);
+        json.raw(",\"bytes_text\":");
+        json.size_text(usage.bytes);
+        json.raw(",\"reclaimable\":");
+        json.number(usage.reclaimable);
+        json.raw(",\"reclaimable_text\":");
+        json.size_text(usage.reclaimable);
+        json.raw("}");
+    }
+    json.raw(",\"clear_with\":");
+    json.string(virtualdisks::DOCKER_PRUNE);
+    json.raw("},\n\"note\":");
+    json.string(VIRTUAL_NOTE);
     json.raw("}\n");
     json.text
 }

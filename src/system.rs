@@ -36,6 +36,42 @@ unsafe extern "system" {
     fn ConvertSidToStringSidW(sid: *mut c_void, text: *mut *mut u16) -> i32;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(
+        key: isize,
+        sub_key: *const u16,
+        options: u32,
+        access: u32,
+        result: *mut isize,
+    ) -> i32;
+    fn RegEnumKeyExW(
+        key: isize,
+        index: u32,
+        name: *mut u16,
+        name_length: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_length: *mut u32,
+        written: *mut u64,
+    ) -> i32;
+    fn RegQueryValueExW(
+        key: isize,
+        value: *const u16,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
+        length: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(key: isize) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCompressedFileSizeW(path: *const u16, high: *mut u32) -> u32;
+    fn GetLastError() -> u32;
+}
+
 #[link(name = "rstrtmgr")]
 unsafe extern "system" {
     fn RmStartSession(session: *mut u32, flags: u32, key: *mut u16) -> u32;
@@ -59,6 +95,13 @@ unsafe extern "system" {
 }
 
 const TOKEN_QUERY: u32 = 0x0008;
+/// `HKEY_CURRENT_USER`, as the predefined handle value.
+const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+const KEY_READ: u32 = 0x0002_0019;
+const REG_SZ: u32 = 1;
+const REG_EXPAND_SZ: u32 = 2;
+const REG_DWORD: u32 = 4;
+const INVALID_FILE_SIZE: u32 = u32::MAX;
 const TOKEN_USER: u32 = 1;
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_MORE_DATA: u32 = 234;
@@ -241,4 +284,114 @@ fn registered_and_listed(session: u32, files: &[&Path]) -> Result<Vec<Holder>, (
         }
     }
     Err(())
+}
+
+/// One value read from the registry.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegistryValue {
+    Text(String),
+    Number(u32),
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// The names of the subkeys of a key under `HKEY_CURRENT_USER`, and the
+/// values asked for in each. Missing keys give an empty list.
+pub fn registry_subkeys(path: &str, values: &[&str]) -> Vec<(String, Vec<Option<RegistryValue>>)> {
+    let mut key: isize = 0;
+    let name = wide(path);
+    // SAFETY: `name` is NUL-terminated; `key` receives a handle closed below.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_READ, &raw mut key) } != 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for index in 0..1024 {
+        let mut buffer = [0_u16; 256];
+        let mut length = 256_u32;
+        // SAFETY: the buffer holds `length` units.
+        let status = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                buffer.as_mut_ptr(),
+                &raw mut length,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            break;
+        }
+        let sub = String::from_utf16_lossy(&buffer[..length as usize]);
+        let mut sub_key: isize = 0;
+        let sub_name = wide(&sub);
+        // SAFETY: as above; the handle is closed below.
+        if unsafe { RegOpenKeyExW(key, sub_name.as_ptr(), 0, KEY_READ, &raw mut sub_key) } != 0 {
+            continue;
+        }
+        let read: Vec<Option<RegistryValue>> = values
+            .iter()
+            .map(|value| read_value(sub_key, value))
+            .collect();
+        // SAFETY: opened above.
+        unsafe { RegCloseKey(sub_key) };
+        found.push((sub, read));
+    }
+    // SAFETY: opened above.
+    unsafe { RegCloseKey(key) };
+    found
+}
+
+fn read_value(key: isize, value: &str) -> Option<RegistryValue> {
+    let name = wide(value);
+    let mut kind = 0_u32;
+    let mut data = [0_u8; 2048];
+    let mut length = data.len() as u32;
+    // SAFETY: the buffer holds `length` bytes.
+    let status = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            ptr::null_mut(),
+            &raw mut kind,
+            data.as_mut_ptr(),
+            &raw mut length,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let bytes = &data[..(length as usize).min(data.len())];
+    match kind {
+        REG_SZ | REG_EXPAND_SZ => {
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .take_while(|unit| *unit != 0)
+                .collect();
+            Some(RegistryValue::Text(String::from_utf16_lossy(&units)))
+        }
+        REG_DWORD if bytes.len() >= 4 => Some(RegistryValue::Number(u32::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3],
+        ]))),
+        _ => None,
+    }
+}
+
+/// The bytes a file really takes on disk, which is less than its length
+/// when it is sparse or compressed.
+pub fn allocated_size(path: &Path) -> Option<u64> {
+    let name = wide(path.to_str()?);
+    let mut high = 0_u32;
+    // SAFETY: `name` is NUL-terminated and `high` is writable.
+    let low = unsafe { GetCompressedFileSizeW(name.as_ptr(), &raw mut high) };
+    // SAFETY: reads the error of the call just made.
+    if low == INVALID_FILE_SIZE && unsafe { GetLastError() } != 0 {
+        return None;
+    }
+    Some((u64::from(high) << 32) | u64::from(low))
 }
