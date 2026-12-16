@@ -16,7 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    caches, diff, duplicates, mcp, plan, removal, report, repos, scope, survey, volume, walk,
+    agents, caches, diff, duplicates, mcp, plan, removal, report, repos, scope, survey, volume,
+    walk,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -32,6 +33,7 @@ Usage:
   cleandrive repos <folder> --json [options]
   cleandrive plan <folder> --json [options]
   cleandrive caches --json [options]
+  cleandrive agents --json [options]
   cleandrive duplicates <folder> --json [options]
   cleandrive diff <older report> <newer report> --json [--top N]
   cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
@@ -108,6 +110,12 @@ caches
 
   --top N             List only the N largest rows of each list. 0 lists all
                       (default 30).
+
+agents
+  What coding agents keep in the user profile (Codex, Claude Code, Cursor,
+  Gemini CLI, OpenCode and others): size, largest parts by kind, largest
+  files, and the Git state of every worktree they made. Takes no folder.
+  --top N lists the N largest agents (default 30, 0 for all).
 
 duplicates
   Finds files with exactly the same bytes: the same size and the same
@@ -425,6 +433,16 @@ const CACHES: Command = Command {
     unknown_option: "unknown option for caches",
 };
 
+const AGENTS: Command = Command {
+    flags: &[&TOP_TARGETS, &AS_OF, &MAX_ENTRIES, &MAX_SECONDS, &WORKERS],
+    places: 0,
+    saves: true,
+    includes: false,
+    too_many_places: "agents takes no folder; it looks at the known locations of the current user",
+    too_few_places: "",
+    no_json: "agents needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for agents",
+};
 const DIFF: Command = Command {
     flags: &[&TOP_TARGETS],
     places: 2,
@@ -500,6 +518,7 @@ enum Request {
     Plan(Given),
     Repos(Given),
     Caches(Given),
+    Agents(Given),
     Diff(Given),
     Apply(ApplyArguments),
     Restore(RestoreArguments),
@@ -585,6 +604,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Plan(given)) => make_plan(&given),
         Ok(Request::Repos(given)) => list_repos(&given),
         Ok(Request::Caches(given)) => measure_caches(&given),
+        Ok(Request::Agents(given)) => measure_agents(&given),
         Ok(Request::Diff(given)) => compare_reports(&given),
         Ok(Request::Apply(arguments)) => apply(&arguments),
         Ok(Request::Restore(arguments)) => restore(&arguments),
@@ -618,6 +638,9 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("plan"), ..] => parse_command(&PLAN, &arguments[1..], started).map(Request::Plan),
         [Some("caches"), ..] => {
             parse_command(&CACHES, &arguments[1..], started).map(Request::Caches)
+        }
+        [Some("agents"), ..] => {
+            parse_command(&AGENTS, &arguments[1..], started).map(Request::Agents)
         }
         [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
         [Some("apply"), ..] => parse_apply(&arguments[1..]).map(Request::Apply),
@@ -1075,6 +1098,21 @@ fn measure_caches(given: &Given) -> Answer {
         deadline: given.deadline(),
     });
     finish(given, report::caches(&settings, &outcome))
+}
+
+fn measure_agents(given: &Given) -> Answer {
+    let settings = report::CacheSettings {
+        top: given.value(&TOP_TARGETS, DEFAULT_TOP_ROWS),
+        as_of_unix: given.as_of_unix(),
+        max_entries: given.max_entries(),
+        max_seconds: given.max_seconds(),
+    };
+    let outcome = agents::measure(&agents::Options {
+        max_entries: settings.max_entries,
+        workers: given.workers(),
+        deadline: given.deadline(),
+    });
+    finish(given, report::agents(&settings, &outcome))
 }
 
 fn usage(given: &Given) -> Answer {

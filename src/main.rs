@@ -14,6 +14,7 @@
 //! - `rules`: which folder names are development leftovers, and which
 //!   locations are protected.
 //! - `manifest`: which files show that a project can rebuild a target.
+//! - `agents`: what coding agents keep in the user profile.
 //! - `budget`: the time limit of one run.
 //! - `walk`: the bounded traversal and the evidence it notes on the way.
 //! - `tier`: turns that evidence into a review priority.
@@ -43,6 +44,7 @@
 #[cfg(not(windows))]
 compile_error!("the CleanDrive Rust preview currently supports Windows only");
 
+mod agents;
 mod budget;
 mod caches;
 mod category;

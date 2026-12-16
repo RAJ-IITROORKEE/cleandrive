@@ -10,6 +10,7 @@
 
 use std::fmt::Write as _;
 
+use crate::agents;
 use crate::caches::{self, Location};
 use crate::category::Category;
 use crate::duplicates;
@@ -68,6 +69,12 @@ it. remote_state \"known\" means the commit is the remote branch's last known va
 appears in its reflog; it is as fresh as the last fetch. Changed files are found by size, write \
 time and content hash; untracked files honour .gitignore and .git/info/exclude but not a global \
 excludes file. Nothing was changed.";
+
+const AGENTS_NOTE: &str = "Only default locations are known, and a part's kind is what its \
+name suggests. An agent's folder holds its settings, sign-in data, session history and the \
+working copies it made of projects; some of it exists nowhere else. A worktree's summary comes \
+from its .git as repos reads it. own_cleanup is how the agent itself trims what it keeps, when \
+that is documented. Nothing was changed.";
 
 /// A duplicate group lists at most this many of its files.
 const MAX_GROUP_FILES: usize = 20;
@@ -1376,6 +1383,188 @@ pub fn repos(
     json.boolean(outcome.time_limit_reached || time_limit_reached);
     json.raw(",\n\"note\":");
     json.string(REPOS_NOTE);
+    json.raw("}\n");
+    json.text
+}
+
+pub fn agents(settings: &CacheSettings, outcome: &agents::Outcome) -> String {
+    let limit = match settings.top {
+        0 => usize::MAX,
+        top => usize::try_from(top).unwrap_or(usize::MAX),
+    };
+    let total = outcome
+        .agents
+        .iter()
+        .fold(0_u64, |sum, agent| sum.saturating_add(agent.bytes));
+    let worktrees: Vec<&repos::State> = outcome
+        .agents
+        .iter()
+        .flat_map(|agent| agent.worktrees.iter().map(|(state, _)| state))
+        .collect();
+    let with_work = worktrees
+        .iter()
+        .filter(|state| {
+            matches!(
+                state.summary(),
+                "uncommitted-work" | "stashed-work" | "unpushed" | "local-only"
+            )
+        })
+        .count() as u64;
+    let complete = outcome.agents.iter().all(|agent| agent.complete)
+        && failures(&outcome.tally) == 0
+        && !outcome.entry_limit_reached
+        && !outcome.time_limit_reached;
+
+    let mut json = Json::with_capacity(16 * 1024);
+    json.raw("{\"schema\":1,\"command\":\"agents\",\"status\":");
+    json.string(if complete { "complete" } else { "partial" });
+    json.raw(",\n\"user_profile\":");
+    json.string_or_null(
+        outcome
+            .user_profile
+            .as_deref()
+            .and_then(|path| path.to_str()),
+    );
+    json.raw(",\"as_of_unix\":");
+    json.number(settings.as_of_unix);
+    json.raw(",\"top\":");
+    json.number(settings.top);
+    json.raw(",\"max_entries\":");
+    json.number(settings.max_entries);
+    json.raw(",\"max_seconds\":");
+    json.number_or_null(settings.max_seconds);
+    json.raw(",\n\"totals\":{\"agents\":");
+    json.number(outcome.agents.len() as u64);
+    json.raw(",\"bytes\":");
+    json.number(total);
+    json.raw(",\"bytes_text\":");
+    json.size_text(total);
+    json.raw(",\"worktrees\":");
+    json.number(worktrees.len() as u64);
+    json.raw(",\"worktrees_with_work\":");
+    json.number(with_work);
+    json.raw("},\n\"agents\":[");
+    for (index, agent) in outcome.agents.iter().take(limit).enumerate() {
+        json.raw(if index == 0 { "\n" } else { ",\n" });
+        json.raw("{\"id\":");
+        json.string(agent.id);
+        json.raw(",\"name\":");
+        json.string(agent.name);
+        json.raw(",\"folders\":[");
+        for (position, folder) in agent.folders.iter().enumerate() {
+            if position > 0 {
+                json.raw(",");
+            }
+            json.string(&folder.to_string_lossy());
+        }
+        json.raw("],\"size\":");
+        json.number(agent.bytes);
+        json.raw(",\"size_text\":");
+        json.size_text(agent.bytes);
+        json.raw(",\"files\":");
+        json.number(agent.files);
+        json.raw(",\"idle_days\":");
+        json.number_or_null(tier::idle_days(agent.newest_write, settings.as_of_unix));
+        json.raw(",\"own_cleanup\":");
+        json.string_or_null((!agent.own_cleanup.is_empty()).then_some(agent.own_cleanup));
+        json.raw(",\"complete\":");
+        json.boolean(agent.complete);
+        json.raw(",\n \"parts\":[");
+        for (position, part) in agent.parts.iter().enumerate() {
+            if position > 0 {
+                json.raw(",");
+            }
+            json.raw("{\"path\":");
+            json.string(&part.path.to_string_lossy());
+            json.raw(",\"kind\":");
+            json.string(part.kind);
+            json.raw(",\"size\":");
+            json.number(part.bytes);
+            json.raw(",\"size_text\":");
+            json.size_text(part.bytes);
+            json.raw(",\"files\":");
+            json.number(part.files);
+            json.raw(",\"idle_days\":");
+            json.number_or_null(tier::idle_days(part.newest_write, settings.as_of_unix));
+            json.raw("}");
+        }
+        json.raw("],\n \"largest_files\":[");
+        for (position, file) in agent.largest_files.iter().enumerate() {
+            if position > 0 {
+                json.raw(",");
+            }
+            json.raw("{\"path\":");
+            json.string(&file.path.to_string_lossy());
+            json.raw(",\"size\":");
+            json.number(file.size);
+            json.raw(",\"size_text\":");
+            json.size_text(file.size);
+            json.raw(",\"category\":");
+            json.string(file.category.as_str());
+            json.raw(",\"idle_days\":");
+            json.number_or_null(tier::idle_days(file.written, settings.as_of_unix));
+            json.raw("}");
+        }
+        json.raw("],\n \"worktrees\":[");
+        for (position, (state, bytes)) in agent.worktrees.iter().enumerate() {
+            if position > 0 {
+                json.raw(",");
+            }
+            json.raw("{\"path\":");
+            json.string(&state.path.to_string_lossy());
+            json.raw(",\"summary\":");
+            json.string(state.summary());
+            json.raw(",\"branch\":");
+            json.string_or_null(state.branch.as_deref());
+            json.raw(",\"main_repository\":");
+            json.string_or_null(
+                state
+                    .main_repository
+                    .as_deref()
+                    .and_then(|path| path.to_str()),
+            );
+            json.raw(",\"main_repository_exists\":");
+            match &state.main_repository {
+                Some(main) => json.boolean(main.is_dir()),
+                None => json.raw("null"),
+            }
+            json.raw(",\"staged_files\":");
+            json.number_or_null(state.staged_files);
+            json.raw(",\"changed_files\":");
+            json.number(state.changed_files);
+            json.raw(",\"untracked_files\":");
+            json.number(state.untracked_files);
+            json.raw(",\"size\":");
+            json.number(*bytes);
+            json.raw(",\"size_text\":");
+            json.size_text(*bytes);
+            json.raw(",\"idle_days\":");
+            json.number_or_null(state.idle_days(settings.as_of_unix));
+            json.raw("}");
+        }
+        json.raw("]}");
+    }
+    json.raw(if outcome.agents.is_empty() {
+        "]"
+    } else {
+        "\n]"
+    });
+    json.raw(",\n\"known_agents\":");
+    json.number(outcome.known as u64);
+    json.raw(",\"refused\":");
+    json.number(outcome.refused);
+    json.raw(",\n\"visited\":{\"directories\":");
+    json.number(outcome.tally.directories);
+    json.raw(",\"entries\":");
+    json.number(outcome.tally.entries);
+    json.raw("},\n");
+    json.errors(&outcome.tally, 0);
+    json.raw(",\n\"entry_limit_reached\":");
+    json.boolean(outcome.entry_limit_reached);
+    json.raw(",\"time_limit_reached\":");
+    json.boolean(outcome.time_limit_reached);
+    json.raw(",\n\"note\":");
+    json.string(AGENTS_NOTE);
     json.raw("}\n");
     json.text
 }

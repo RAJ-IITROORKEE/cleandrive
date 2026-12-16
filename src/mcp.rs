@@ -127,7 +127,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 12] = [
+static TOOLS: [Tool; 13] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -287,6 +287,20 @@ static TOOLS: [Tool; 12] = [
         removal: false,
     },
     Tool {
+        name: "agents",
+        title: "What coding agents keep",
+        description: "Measures what coding agents (Codex, Claude Code, Cursor, Gemini CLI, \
+                      OpenCode and others) keep in the user profile: size, largest parts by \
+                      kind, largest files, and the Git state of every worktree they made.",
+        command: &["agents"],
+        parameters: &[
+            optional("top", whole("--top", 0, 1_000_000), TOP),
+            MAX_SECONDS,
+        ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
         name: "duplicates",
         title: "Identical files",
         description: "Finds files with exactly the same bytes (same size and SHA-256). \
@@ -435,13 +449,14 @@ static TOOLS: [Tool; 12] = [
 
 /// The command words behind each report that `save_report` can save, and
 /// whether that command takes a folder.
-const SAVABLE: [(&str, &[&str], bool); 7] = [
+const SAVABLE: [(&str, &[&str], bool); 8] = [
     ("usage", &["usage"], true),
     ("repos", &["repos"], true),
     ("dev_scan", &["dev", "scan"], true),
     ("projects", &["projects"], true),
     ("plan", &["plan"], true),
     ("caches", &["caches"], false),
+    ("agents", &["agents"], false),
     ("duplicates", &["duplicates"], true),
 ];
 
@@ -890,13 +905,13 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
             return Err("the argument folder is required for this report".to_string());
         }
         if !takes_folder && !places.is_empty() {
-            return Err("the caches report takes no folder".to_string());
+            return Err("this report takes no folder".to_string());
         }
     }
 
     // `caches` takes no path: it looks at the user profile, which then has
     // to be inside an allowed folder itself.
-    if command.as_slice() == ["caches"] {
+    if matches!(command.as_slice(), ["caches"] | ["agents"]) {
         let profile = env::var_os("USERPROFILE");
         let inside = profile
             .as_deref()

@@ -36,12 +36,13 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | Which projects hold the leftovers, and which are idle | `projects` | the projects report |
 | Whether a project or an agent's worktree holds uncommitted, unpushed or stashed work | `repos` | the repositories report |
 | What package managers, browsers, editors and coding agents keep in the user profile | `caches` | the caches report |
+| How much coding agents keep, and whether their worktrees hold unsaved work | `agents` | the agents report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `duplicates`, `diff` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -491,6 +492,21 @@ From `tool_folders`, in report order.
 ### 6. Insights and what you can do next
 
 Three to five bullets backed by numbers: the largest cache, the largest tool folder and its largest part, anything `partial`. Then: nothing was deleted or changed, and clearing a cache is the user's step with the tool that owns it; one question.
+
+## Agents report (`agents`)
+
+| # | Agent | Size | Idle | Largest parts | Largest file | Worktrees | Its own cleanup | Suggestion |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `name` | `size_text` | `idle_days` days | each `parts[]` as kind, `size_text` | `largest_files[0]` `size_text` and `category` | count, and how many have work | `own_cleanup`, or "none documented" | see below |
+
+Then one table of every worktree with `summary` other than `clean-and-pushed`: path, agent, summary, staged, changed, untracked, idle days, and whether its main repository still exists.
+
+| Label | Use it when | Then say |
+| --- | --- | --- |
+| **Keep** | a worktree has work (`uncommitted-work`, `stashed-work`, `unpushed`, `local-only`) | Name what is there; the agent or the user should commit or push it first. |
+| **Look closer** | any other agent row | Name the largest part and what to check in the agent itself, and `own_cleanup` when there is one. |
+
+Never suggest removing an agent's folder or a part of it, and never edit an agent's settings yourself.
 
 ## Changes report (`diff`)
 
