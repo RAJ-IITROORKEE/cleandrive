@@ -44,7 +44,7 @@ claude mcp add cleandrive -- cleandrive mcp --allow D:/work --allow E:/
 
 - Every path a tool is given must lie inside an allowed folder: the folder to scan, a folder named for a plan, the two reports of a `diff`, the folders of a `snapshot`, and the file `save_report` writes. `.` and `..` are resolved before the check, and letter case does not matter.
 - A path outside gets a tool result with `isError: true` and the text "this server is limited to certain folders, and the path is not inside one". Nothing is read or written.
-- `caches` looks at the user profile and is refused unless the profile lies inside an allowed folder.
+- `caches`, `agents` and `toolchains` look at the user profile and are refused unless the profile lies inside an allowed folder; `windows` is refused unless the system drive is allowed.
 - `volumes` names no folder and stays available.
 - Links are never followed by any command, so a link inside an allowed folder does not lead out of it.
 
@@ -64,6 +64,7 @@ Every tool returns one text item: the same JSON report the command of the same n
 | `agents` | [`agents`](agents.md) | `top`, `max_seconds` |
 | `virtual` | [`virtual`](virtual.md) | `max_seconds` |
 | `toolchains` | [`toolchains`](toolchains.md) | `max_seconds` |
+| `windows` | [`windows`](windows.md) | `max_seconds` |
 | `duplicates` | [`duplicates`](duplicates.md) | `folder`*, `min_size_kb`, `top`, `max_read_mb`, `max_seconds` |
 | `diff` | [`diff`](diff.md) | `older`*, `newer`*, `top` |
 | `snapshot` | [`snapshot`](history.md) | `folders` (a list of paths), `max_seconds` |
@@ -78,7 +79,7 @@ Every tool returns one text item: the same JSON report the command of the same n
 
 - **Every other tool only reads** and is marked `readOnlyHint: true`. That includes `plan`: making a plan removes nothing.
 - **`apply` and `restore` exist only on a server started with `--allow-removal`.** They move approved plan items into the Recycle Bin and back, as [apply.md](apply.md) describes, and are marked `destructiveHint: true` so that a client asks before each call. With `--allow`, the plan file, the holding folder and every item must lie in an allowed folder.
-- **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `repos`, `dev_scan`, `projects`, `plan`, `caches`, `agents`, `toolchains` or `duplicates`; the scan runs with its default options.
+- **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `repos`, `dev_scan`, `projects`, `plan`, `caches`, `agents`, `toolchains`, `windows` or `duplicates`; the scan runs with its default options.
 - **`snapshot` adds new files to CleanDrive's history folder** (`%LOCALAPPDATA%\CleanDrive\history`), which may lie outside `--allow`; the `folders` it records must lie inside. It is marked like `save_report`. `schedule` is not a tool: creating a task that keeps running is left to the user's own command line.
 - **`guard` reports low space as a normal result** with `ok: false`, not as a tool error.
 - **No tool deletes anything.** Without `--allow-removal`, no tool moves or changes a file either.

@@ -76,6 +76,7 @@ mod toolchains;
 mod virtualdisks;
 mod volume;
 mod walk;
+mod winspace;
 
 use std::process::ExitCode;
 

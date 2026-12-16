@@ -27,6 +27,7 @@ CleanDrive answers these questions, and stops there:
 | How much do coding agents keep, and do their worktrees hold unsaved work? | `cleandrive agents` |
 | How big have my WSL and Docker disks grown? | `cleandrive virtual` |
 | Which old toolchain, runtime and extension versions are still installed? | `cleandrive toolchains` |
+| How much do Windows' own files take: Recycle Bin, Windows.old, page file, update cache, temp? | `cleandrive windows` |
 | Which files exist more than once? | `cleandrive duplicates` |
 | What grew since the last scan? | `--save`, then `cleandrive diff` |
 | How fast is each drive filling, and when will it run out? | `cleandrive snapshot` (or `schedule`), then `cleandrive trend` |
@@ -95,6 +96,7 @@ cleandrive caches --json                          # tool caches and tool folders
 cleandrive agents --json --max-seconds 120        # what Codex, Claude Code, OpenCode and others keep
 cleandrive virtual --json                         # WSL and Docker virtual disks, and Docker's own usage
 cleandrive toolchains --json                      # old Rust, Node, Python, JDK, SDK and extension versions
+cleandrive windows --json                         # Recycle Bins, Windows.old, page file, update cache, temp, dumps
 cleandrive snapshot --json --folder D:/           # record free space (and D:'s usage) for trend
 cleandrive trend --json                           # how fast each drive fills, days until low and full
 cleandrive schedule --json --every day            # dry run; add --confirm to snapshot daily, no window
@@ -167,6 +169,8 @@ A tier is a review priority, not a verdict. Idle means that no file was written,
 **`virtual`** finds the virtual disks of WSL distributions (from the registry) and Docker Desktop, with their size on Windows and how their owner compacts them, and asks the Docker engine over its named pipe what its images, containers, volumes and build cache take. A virtual disk grows but does not shrink by itself. See [docs/virtual.md](docs/virtual.md).
 
 **`toolchains`** lists installed versions of Rust toolchains, Node.js, Python, JDKs, Go, Gradle, Android SDK parts, .NET SDKs and editor extensions, marks the one in use where the tool's own settings say so, and flags the older ones with the owner's uninstall command. See [docs/toolchains.md](docs/toolchains.md).
+
+**`windows`** reports what Windows itself keeps on the system drive (the Recycle Bin of each drive, Windows.old, the hibernation and page files, update downloads, memory dumps, error reports, temporary files, thumbnail and installer caches) with the Windows tool that clears each one, and marks what needs administrator rights as unknown instead of guessing. See [docs/windows.md](docs/windows.md).
 
 **`duplicates`** finds files that hold exactly the same bytes: the same size and the same SHA-256. Files of a size that occurs once are never opened; the others are sampled, and only those that still match are read in full, up to a read budget. Two names of one file (hard links) count once. It reports each group with every copy's path and age, and it does not say which copy to keep, because it cannot know. See [docs/duplicates.md](docs/duplicates.md).
 
@@ -314,6 +318,7 @@ The method, the fixtures and the commands to repeat this are in [benchmarks/READ
 | [docs/agents.md](docs/agents.md) | `agents`: known agents, parts by kind, worktrees |
 | [docs/virtual.md](docs/virtual.md) | `virtual`: WSL and Docker disks |
 | [docs/toolchains.md](docs/toolchains.md) | `toolchains`: families, in use, older |
+| [docs/windows.md](docs/windows.md) | `windows`: what Windows keeps and the tool that clears each |
 | [docs/duplicates.md](docs/duplicates.md) | `duplicates`: how files are compared, the read budget, every report field |
 | [docs/diff.md](docs/diff.md) | `--save` and `diff`: saved reports and what changed between two of them |
 | [docs/history.md](docs/history.md) | `snapshot`, `trend` and `schedule`: free space over time, fill rate, the scheduled task |

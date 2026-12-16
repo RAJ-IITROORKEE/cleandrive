@@ -17,7 +17,7 @@ use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
     agents, caches, diff, duplicates, guard, history, mcp, plan, policy, removal, report, repos,
-    scope, survey, toolchains, virtualdisks, volume, walk,
+    scope, survey, toolchains, virtualdisks, volume, walk, winspace,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -36,6 +36,7 @@ Usage:
   cleandrive agents --json [options]
   cleandrive virtual --json [--max-seconds N]
   cleandrive toolchains --json [--max-seconds N]
+  cleandrive windows --json [--max-seconds N]
   cleandrive duplicates <folder> --json [options]
   cleandrive diff <older report> <newer report> --json [--top N]
   cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
@@ -136,6 +137,14 @@ toolchains
   Android SDK parts, .NET SDKs and editor extensions: size, age, whether the
   tool's settings say a version is in use, and which are older. Takes no
   folder.
+
+windows
+  What Windows keeps on the system drive: the Recycle Bin of each drive, a
+  previous installation (Windows.old), the hibernation, page and swap files,
+  Windows Update downloads, memory dumps, error reports, temporary files,
+  the thumbnail cache and the installer cache, each with the Windows tool
+  that clears it. Sizes that need administrator rights are marked unknown.
+  Takes no folder.
 
 duplicates
   Finds files with exactly the same bytes: the same size and the same
@@ -556,6 +565,16 @@ const VIRTUAL: Command = Command {
     no_json: "virtual needs --json; it is the only output format in this preview",
     unknown_option: "unknown option for virtual",
 };
+const WINDOWS: Command = Command {
+    flags: &[&AS_OF, &MAX_ENTRIES, &MAX_SECONDS, &WORKERS],
+    places: 0,
+    saves: true,
+    includes: false,
+    too_many_places: "windows takes no folder; it looks at the system drive",
+    too_few_places: "",
+    no_json: "windows needs --json; it is the only output format in this preview",
+    unknown_option: "unknown option for windows",
+};
 const TOOLCHAINS: Command = Command {
     flags: &[&AS_OF, &MAX_SECONDS],
     places: 0,
@@ -644,6 +663,7 @@ enum Request {
     Agents(Given),
     Virtual(Given),
     Toolchains(Given),
+    Windows(Given),
     Diff(Given),
     Apply(ApplyArguments),
     Restore(RestoreArguments),
@@ -785,6 +805,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Agents(given)) => measure_agents(&given),
         Ok(Request::Virtual(given)) => measure_virtual(&given),
         Ok(Request::Toolchains(given)) => measure_toolchains(&given),
+        Ok(Request::Windows(given)) => measure_windows(&given),
         Ok(Request::Diff(given)) => compare_reports(&given),
         Ok(Request::Apply(arguments)) => apply(&arguments),
         Ok(Request::Restore(arguments)) => restore(&arguments),
@@ -836,6 +857,9 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         }
         [Some("toolchains"), ..] => {
             parse_command(&TOOLCHAINS, &arguments[1..], started).map(Request::Toolchains)
+        }
+        [Some("windows"), ..] => {
+            parse_command(&WINDOWS, &arguments[1..], started).map(Request::Windows)
         }
         [Some("diff"), ..] => parse_command(&DIFF, &arguments[1..], started).map(Request::Diff),
         [Some("apply"), ..] => parse_apply(&arguments[1..]).map(Request::Apply),
@@ -1712,6 +1736,16 @@ fn measure_toolchains(given: &Given) -> Answer {
         given,
         report::toolchains(given.as_of_unix(), given.max_seconds(), &outcome),
     )
+}
+
+fn measure_windows(given: &Given) -> Answer {
+    let options = winspace::Options {
+        as_of_unix: given.as_of_unix(),
+        workers: given.workers(),
+        deadline: given.deadline(),
+        max_entries: given.max_entries(),
+    };
+    finish(given, winspace::report(&volume::list(), &options))
 }
 
 fn usage(given: &Given) -> Answer {

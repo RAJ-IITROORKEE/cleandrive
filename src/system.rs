@@ -72,6 +72,11 @@ unsafe extern "system" {
     fn GetLastError() -> u32;
 }
 
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHQueryRecycleBinW(root: *const u16, info: *mut RecycleBinInfo) -> i32;
+}
+
 #[link(name = "rstrtmgr")]
 unsafe extern "system" {
     fn RmStartSession(session: *mut u32, flags: u32, key: *mut u16) -> u32;
@@ -123,6 +128,15 @@ struct ProcessInfo {
     application_status: u32,
     session_id: u32,
     restartable: i32,
+}
+
+/// `SHQUERYRBINFO`: a 32-bit size field, then two 64-bit counts. 24 bytes
+/// with the padding the 64-bit layout puts after the first field.
+#[repr(C)]
+struct RecycleBinInfo {
+    size_of_struct: u32,
+    bytes: i64,
+    items: i64,
 }
 
 /// A program that has one of the files open.
@@ -394,4 +408,40 @@ pub fn allocated_size(path: &Path) -> Option<u64> {
         return None;
     }
     Some((u64::from(high) << 32) | u64::from(low))
+}
+
+/// The bytes and items in the Recycle Bin of a drive, for the current user,
+/// as Explorer counts them. `root` is like `C:\`.
+pub fn recycle_bin(root: &str) -> Option<(u64, u64)> {
+    let name = wide(root);
+    let mut info = RecycleBinInfo {
+        size_of_struct: u32::try_from(std::mem::size_of::<RecycleBinInfo>()).ok()?,
+        bytes: 0,
+        items: 0,
+    };
+    // SAFETY: `name` is NUL-terminated and `info` is a writable
+    // `SHQUERYRBINFO` whose size field is set.
+    let status = unsafe { SHQueryRecycleBinW(name.as_ptr(), &raw mut info) };
+    if status != 0 {
+        return None;
+    }
+    Some((
+        u64::try_from(info.bytes).ok()?,
+        u64::try_from(info.items).ok()?,
+    ))
+}
+
+/// One value of a key under `HKEY_CURRENT_USER`, or `None` when the key
+/// or the value is missing or cannot be read.
+pub fn user_registry_value(path: &str, value: &str) -> Option<RegistryValue> {
+    let mut key: isize = 0;
+    let name = wide(path);
+    // SAFETY: `name` is NUL-terminated; `key` receives a handle closed below.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_READ, &raw mut key) } != 0 {
+        return None;
+    }
+    let read = read_value(key, value);
+    // SAFETY: opened above.
+    unsafe { RegCloseKey(key) };
+    read
 }

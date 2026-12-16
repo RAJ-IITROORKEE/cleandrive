@@ -194,6 +194,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "agents",
             "virtual",
             "toolchains",
+            "windows",
             "duplicates",
             "diff",
             "snapshot",

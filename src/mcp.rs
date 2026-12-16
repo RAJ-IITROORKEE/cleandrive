@@ -128,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 19] = [
+static TOOLS: [Tool; 20] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -321,6 +321,19 @@ static TOOLS: [Tool; 19] = [
                       the tool's settings say a version is in use, which are older, and the \
                       owner's uninstall command.",
         command: &["toolchains"],
+        parameters: &[MAX_SECONDS],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "windows",
+        title: "What Windows keeps",
+        description: "What Windows keeps on the system drive: Recycle Bins, Windows.old, the \
+                      hibernation and page files, update downloads, memory dumps, error \
+                      reports, temporary files, thumbnail and installer caches, each with the \
+                      Windows tool that clears it. Sizes needing administrator rights are \
+                      marked unknown.",
+        command: &["windows"],
         parameters: &[MAX_SECONDS],
         read_only: true,
         removal: false,
@@ -562,7 +575,7 @@ static TOOLS: [Tool; 19] = [
 
 /// The command words behind each report that `save_report` can save, and
 /// whether that command takes a folder.
-const SAVABLE: [(&str, &[&str], bool); 9] = [
+const SAVABLE: [(&str, &[&str], bool); 10] = [
     ("usage", &["usage"], true),
     ("repos", &["repos"], true),
     ("dev_scan", &["dev", "scan"], true),
@@ -571,6 +584,7 @@ const SAVABLE: [(&str, &[&str], bool); 9] = [
     ("caches", &["caches"], false),
     ("agents", &["agents"], false),
     ("toolchains", &["toolchains"], false),
+    ("windows", &["windows"], false),
     ("duplicates", &["duplicates"], true),
 ];
 
@@ -1028,6 +1042,16 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
 
     // `caches` takes no path: it looks at the user profile, which then has
     // to be inside an allowed folder itself.
+    // `windows` looks at the system drive, which then has to be allowed.
+    if command.as_slice() == ["windows"] && !allowed.folders.is_empty() {
+        let drive = env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        if !allowed.permits(&format!("{drive}\\")) {
+            return Err(
+                "this server is limited to certain folders, and the system drive is not one"
+                    .to_string(),
+            );
+        }
+    }
     if matches!(command.as_slice(), ["caches"] | ["agents"] | ["toolchains"]) {
         let profile = env::var_os("USERPROFILE");
         let inside = profile

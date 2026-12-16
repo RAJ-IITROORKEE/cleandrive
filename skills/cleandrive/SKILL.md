@@ -39,6 +39,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | How much coding agents keep, and whether their worktrees hold unsaved work | `agents` | the agents report |
 | How big WSL and Docker disks have grown | `virtual` | the virtual disks report |
 | Which old toolchain, runtime and extension versions are installed | `toolchains` | the toolchains report |
+| What Windows itself takes: Recycle Bin, Windows.old, page or hibernation file, update cache, temp files, dumps | `windows` | the Windows report |
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
@@ -46,9 +47,9 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | To stop agents from filling the disk | `guard`, set up as a hook by the user | point to the hook settings in docs/guard.md; never edit the user's agent settings yourself unless asked |
 | To always keep a folder, never search one, change the idle period, or set a size budget | `policy` to show what is in force; the user edits `.cleandrive.toml` | show the exact lines to add (see docs/policy.md); write the file only when the user asks you to |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
-| "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
+| "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` and `windows` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -525,6 +526,16 @@ Never suggest removing an agent's folder or a part of it, and never edit an agen
 Then one table for Docker when `docker.state` is `running`: images, containers, volumes and build cache with `count`, `active`, `bytes_text` and `reclaimable_text`, and `clear_with` beneath it. If the state is anything else, say it in one line.
 
 Say that the size is what Windows sees, that how much Linux still uses is not visible from Windows, and that compacting and pruning are the user's steps. Never run `wsl`, `docker`, `diskpart` or `Optimize-VHD` yourself.
+
+## Windows report (`windows`)
+
+| # | Item | Path | Size | Measured | Cleared with |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `name` | `path` | `bytes_text`, or **unknown** | `measured` | `clear_with` |
+
+Leave out items whose `present` is false. Under the table: Storage Sense on or off, `totals.measured_text`, and `totals.yours_text` (the Recycle Bins and crash dumps, the only items the user clears by hand). For `user_temp`, give `old_text` too.
+
+Say that these belong to Windows and are cleared with the tool named, never by deleting files; that `unknown` and `not_measured` need administrator rights or Windows' own tools; and never run `powercfg`, `Dism`, `vssadmin` or `cleanmgr` yourself. Never suggest touching the installer cache or the page file.
 
 ## Toolchains report (`toolchains`)
 
