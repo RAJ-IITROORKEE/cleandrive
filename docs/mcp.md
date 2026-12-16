@@ -68,6 +68,7 @@ Every tool returns one text item: the same JSON report the command of the same n
 | `diff` | [`diff`](diff.md) | `older`*, `newer`*, `top` |
 | `snapshot` | [`snapshot`](history.md) | `folders` (a list of paths), `max_seconds` |
 | `trend` | [`trend`](history.md) | `days`, `top` |
+| `guard` | [`guard`](guard.md) | `drive`, `min_free_gb`, `min_free_percent` |
 | `save_report` | one of the scans with `--save` | `report`*, `file`*, `folder`, `max_seconds` |
 | `apply` | [`apply`](apply.md), only with `--allow-removal` | `plan_file`*, `plan_id`*, `items`*, `confirm`, `holding` |
 | `restore` | [`restore`](apply.md), only with `--allow-removal` | `entry`*, `confirm` |
@@ -78,6 +79,7 @@ Every tool returns one text item: the same JSON report the command of the same n
 - **`apply` and `restore` exist only on a server started with `--allow-removal`.** They move approved plan items into the Recycle Bin and back, as [apply.md](apply.md) describes, and are marked `destructiveHint: true` so that a client asks before each call. With `--allow`, the plan file, the holding folder and every item must lie in an allowed folder.
 - **`save_report` writes one new file**, the report, and never replaces an existing one. It is marked `readOnlyHint: false`, `destructiveHint: false`. Its `report` argument is `usage`, `repos`, `dev_scan`, `projects`, `plan`, `caches`, `agents`, `toolchains` or `duplicates`; the scan runs with its default options.
 - **`snapshot` adds new files to CleanDrive's history folder** (`%LOCALAPPDATA%\CleanDrive\history`), which may lie outside `--allow`; the `folders` it records must lie inside. It is marked like `save_report`. `schedule` is not a tool: creating a task that keeps running is left to the user's own command line.
+- **`guard` reports low space as a normal result** with `ok: false`, not as a tool error.
 - **No tool deletes anything.** Without `--allow-removal`, no tool moves or changes a file either.
 
 ## Differences from the command line

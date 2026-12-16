@@ -42,10 +42,12 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | Files that exist more than once | `duplicates` | the duplicates report |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
+| Whether there is room before you write something large yourself (an install, a build, a download) | `guard --json` on the drive you will write to | one line: free, required, ok; if not ok, stop and tell the user |
+| To stop agents from filling the disk | `guard`, set up as a hook by the user | point to the hook settings in docs/guard.md; never edit the user's agent settings yourself unless asked |
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff`, `snapshot`, `trend` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `duplicates`, `diff`, `snapshot`, `trend`, `guard` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -559,6 +561,10 @@ One table per entry of `folders` that has `changes`: its `root`, `days_between`,
 Say how much history there is (`snapshots.first_as_of_unix` to `last_as_of_unix`) and that a fit over few snapshots or few days is rough. For a drive that is `filling`, name the growing folders and offer `usage` or `dev scan` on them. With no snapshots or `too_little_history`, offer `snapshot` now and `schedule` for later.
 
 `schedule` creates a Windows scheduled task. Run it without `--confirm` first, show the user `task_command` and `settings`, and add `--confirm` only after they agree. It is not an MCP tool; on MCP, give the user the command to run.
+
+## When a guard says space is low
+
+A message that starts with "Low disk space:" or "Disk space warning:" comes from `cleandrive guard`, run by a hook. Stop writing large files to that drive, tell the user the message's numbers as they are, and offer `caches` and `dev scan` on their projects to find what could go. If a tool call was refused with that message, do not retry it, work around it, or free space yourself: the user decides.
 
 ## Changes report (`diff`)
 

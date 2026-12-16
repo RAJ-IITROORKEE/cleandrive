@@ -16,8 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, caches, diff, duplicates, history, mcp, plan, removal, report, repos, scope, survey,
-    toolchains, virtualdisks, volume, walk,
+    agents, caches, diff, duplicates, guard, history, mcp, plan, removal, report, repos, scope,
+    survey, toolchains, virtualdisks, volume, walk,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -43,6 +43,8 @@ Usage:
   cleandrive snapshot --json [--folder FOLDER]... [--history FOLDER] [--max-seconds N]
   cleandrive trend --json [--history FOLDER] [--days N] [--top N]
   cleandrive schedule --json [options]
+  cleandrive guard --json [--drive D]... [--min-free-gb N] [--min-free-percent P]
+  cleandrive guard --hook warn|block [options]
   cleandrive mcp [--allow FOLDER]... [--allow-removal]
   cleandrive --version
   cleandrive --help
@@ -212,6 +214,33 @@ schedule
                       cleandrive snapshot is removed.
   --confirm           Really create or remove it.
 
+guard
+  Checks that drives still have the free space an agent needs, for a hook
+  that runs before an agent writes. Reads free space only, and the snapshot
+  history for the rate at which each drive fills.
+
+  --drive D           A drive letter (C, C: or C:\\) or any path on the drive.
+                      May be repeated (default: the drive of the current
+                      folder).
+  --min-free-gb N     Require N GB free, 0 to 1000000.
+  --min-free-percent P
+                      Require P percent of the drive free, 0 to 99. With both,
+                      the larger applies. With neither, the point below which
+                      volumes reports low space: 5 GB or a twentieth of the
+                      drive.
+  --warn-days N       Warn when the history says a drive runs low within N
+                      days, 0 to 3650 (default 7).
+  --history FOLDER    Read snapshots from this folder.
+  --hook warn         Instead of the report: print one line on stdout when a
+                      drive is low or about to be, and nothing otherwise; exit 0.
+                      For hooks whose output an agent reads, such as
+                      SessionStart and UserPromptSubmit.
+  --hook block        Instead of the report: when a drive is low, print the
+                      reason on stderr and exit 2, which makes Claude Code and
+                      Codex refuse the tool call; otherwise print nothing and
+                      exit 0. For PreToolUse hooks. In hook mode an argument
+                      error exits 1, so a mistake never blocks the agent.
+
 mcp
   Serves the commands above as tools of a Model Context Protocol server on
   stdin and stdout, for agents that call tools instead of a shell.
@@ -243,6 +272,8 @@ Exit status
   3  The folder was refused: missing, not a folder, a link, protected, or not
      on a local drive. For diff: a report could not be read or compared.
      For plan: a folder named with --include is not a leftover of the scan.
+  4  guard: a drive has less free space than required. The report is still
+     written.
 
 Apart from a report named with --save and the files snapshot adds to its
 history folder, only apply, restore and schedule change anything, and only
@@ -254,6 +285,9 @@ const EXIT_OK: u8 = 0;
 const EXIT_OUTPUT_FAILED: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_FOLDER_REFUSED: u8 = 3;
+const EXIT_LOW_SPACE: u8 = 4;
+/// What a hook returns to make Claude Code or Codex refuse a tool call.
+const EXIT_HOOK_BLOCK: u8 = 2;
 
 const DEFAULT_DEPTH: u64 = 64;
 const DEFAULT_MAX_ENTRIES: u64 = 5_000_000;
@@ -603,6 +637,7 @@ enum Request {
     Snapshot(SnapshotArguments),
     Trend(TrendArguments),
     Schedule(ScheduleArguments),
+    Guard(GuardArguments),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -635,6 +670,19 @@ struct TrendArguments {
     top: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HookMode {
+    Warn,
+    Block,
+}
+
+struct GuardArguments {
+    drives: Vec<OsString>,
+    rule: guard::Rule,
+    history: Option<OsString>,
+    hook: Option<HookMode>,
+}
+
 struct ScheduleArguments {
     every: history::Every,
     day: String,
@@ -649,9 +697,10 @@ struct ScheduleArguments {
 /// What one command produced.
 pub struct Answer {
     pub status: u8,
-    /// The report or the answer line. Empty unless `status` is 0.
+    /// The report or the answer line. Empty when the command failed, except
+    /// for `guard`, which reports low space with status 4.
     pub stdout: String,
-    /// The diagnostic. Empty when `status` is 0.
+    /// The diagnostic, or the reason a guard hook blocks.
     pub stderr: String,
 }
 
@@ -689,10 +738,14 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     if !answer.stderr.is_empty() {
         diagnose(&answer.stderr);
     }
-    if answer.status != EXIT_OK {
+    if answer.stdout.is_empty() {
         return ExitCode::from(answer.status);
     }
-    write_stdout(answer.stdout.as_bytes())
+    match write_stdout(answer.stdout.as_bytes()) {
+        // `guard` writes its report and still exits 4 when space is low.
+        Ok(()) => ExitCode::from(answer.status),
+        Err(()) => ExitCode::from(EXIT_OUTPUT_FAILED),
+    }
 }
 
 /// Runs one command and returns what it would print, without printing it.
@@ -718,6 +771,11 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Snapshot(arguments)) => snapshot(&arguments, started),
         Ok(Request::Trend(arguments)) => trend(&arguments),
         Ok(Request::Schedule(arguments)) => schedule(&arguments),
+        Ok(Request::Guard(arguments)) => run_guard(&arguments),
+        // A mistake in a hook's command must not block the agent's tools.
+        Err(reason) if is_hook(arguments) => {
+            Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}"))
+        }
         Err(reason) => Answer::failure(EXIT_USAGE, format!("error: {reason}\n\n{USAGE}")),
     }
 }
@@ -764,6 +822,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("snapshot"), ..] => parse_snapshot(&arguments[1..]).map(Request::Snapshot),
         [Some("trend"), ..] => parse_trend(&arguments[1..]).map(Request::Trend),
         [Some("schedule"), ..] => parse_schedule(&arguments[1..]).map(Request::Schedule),
+        [Some("guard"), ..] => parse_guard(&arguments[1..]).map(Request::Guard),
         _ => Err("unsupported arguments"),
     }
 }
@@ -1208,6 +1267,100 @@ fn parse_schedule(arguments: &[OsString]) -> Result<ScheduleArguments, &'static 
         return Err("--day is only for --every week");
     }
     Ok(parsed)
+}
+
+/// Whether the arguments are those of `guard` in hook mode.
+fn is_hook(arguments: &[OsString]) -> bool {
+    arguments.first().is_some_and(|first| first == "guard")
+        && arguments.iter().any(|argument| argument == "--hook")
+}
+
+fn parse_guard(arguments: &[OsString]) -> Result<GuardArguments, &'static str> {
+    let mut parsed = GuardArguments {
+        drives: Vec::new(),
+        rule: guard::Rule {
+            min_free_gb: None,
+            min_free_percent: None,
+            warn_days: 7,
+        },
+        history: None,
+        hook: None,
+    };
+    let (mut json, mut warn_days) = (false, false);
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        match argument.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--drive") if parsed.drives.len() < 26 => {
+                parsed.drives.push(text_value(
+                    &mut remaining,
+                    "--drive needs a drive letter or a path",
+                )?);
+            }
+            Some("--min-free-gb") if parsed.rule.min_free_gb.is_none() => {
+                parsed.rule.min_free_gb = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, 0, 1_000_000))
+                        .ok_or("--min-free-gb needs a whole number from 0 to 1000000, once")?,
+                );
+            }
+            Some("--min-free-percent") if parsed.rule.min_free_percent.is_none() => {
+                parsed.rule.min_free_percent = Some(
+                    remaining
+                        .next()
+                        .and_then(|text| whole_number(text, 0, 99))
+                        .ok_or("--min-free-percent needs a whole number from 0 to 99, once")?,
+                );
+            }
+            Some("--warn-days") if !warn_days => {
+                warn_days = true;
+                parsed.rule.warn_days = remaining
+                    .next()
+                    .and_then(|text| whole_number(text, 0, 3650))
+                    .ok_or("--warn-days needs a whole number from 0 to 3650, once")?;
+            }
+            Some("--history") if parsed.history.is_none() => {
+                parsed.history = Some(text_value(&mut remaining, "--history needs a folder")?);
+            }
+            Some("--hook") if parsed.hook.is_none() => {
+                let problem = "--hook needs warn or block";
+                parsed.hook = match text_value(&mut remaining, problem)?.to_str() {
+                    Some("warn") => Some(HookMode::Warn),
+                    Some("block") => Some(HookMode::Block),
+                    _ => return Err(problem),
+                };
+            }
+            _ => return Err("unknown or repeated option for guard"),
+        }
+    }
+    match (json, parsed.hook) {
+        (true, Some(_)) => Err("guard takes either --json or --hook, not both"),
+        (false, None) => Err("guard needs --json, or --hook warn or --hook block"),
+        _ => Ok(parsed),
+    }
+}
+
+/// The drive letter of a drive argument: `C`, `C:`, `C:\` or any path.
+fn drive_letter(argument: &OsString) -> Option<u8> {
+    let text = argument.to_str()?;
+    let bytes = text.as_bytes();
+    let letter = match bytes {
+        [letter] | [letter, b':'] => *letter,
+        _ => {
+            let absolute = path::absolute(text).ok()?;
+            match absolute.components().next()? {
+                path::Component::Prefix(prefix) => match prefix.kind() {
+                    path::Prefix::Disk(letter) | path::Prefix::VerbatimDisk(letter) => letter,
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+    };
+    letter
+        .is_ascii_alphabetic()
+        .then(|| letter.to_ascii_uppercase())
 }
 
 /// Reads an option's value: decimal digits only, within the range.
@@ -1807,6 +1960,71 @@ fn schedule(arguments: &ScheduleArguments) -> Answer {
     }
 }
 
+fn run_guard(arguments: &GuardArguments) -> Answer {
+    let refused = |reason: &str| match arguments.hook {
+        Some(_) => Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}")),
+        None => Answer::failure(EXIT_USAGE, format!("error: {reason}")),
+    };
+    let mut letters: Vec<u8> = Vec::new();
+    if arguments.drives.is_empty() {
+        let current = std::env::current_dir().ok().map(OsString::from);
+        match current.as_ref().and_then(drive_letter) {
+            Some(letter) => letters.push(letter),
+            None => {
+                return refused(
+                    "the current folder is not on a lettered drive; name one with --drive",
+                );
+            }
+        }
+    }
+    for drive in &arguments.drives {
+        match drive_letter(drive) {
+            Some(letter) if !letters.contains(&letter) => letters.push(letter),
+            Some(_) => {}
+            None => {
+                return refused(
+                    "--drive needs a drive letter such as C, or a path on a lettered drive",
+                );
+            }
+        }
+    }
+    let history = match &arguments.history {
+        Some(_) => match history_folder(arguments.history.as_ref()) {
+            Ok(folder) => Some(folder),
+            Err(_) => return refused("--history needs a usable folder name"),
+        },
+        None => history::default_folder(),
+    };
+    let as_of = now_unix();
+    let volumes = volume::list();
+    let checked = guard::check(
+        &letters,
+        &volumes,
+        arguments.rule,
+        history.as_deref(),
+        as_of,
+    );
+    let low = checked.iter().any(|drive| !drive.ok);
+    match arguments.hook {
+        None => {
+            let document = guard::report(&checked, arguments.rule, as_of, history.as_deref());
+            Answer {
+                status: if low { EXIT_LOW_SPACE } else { EXIT_OK },
+                stdout: document,
+                stderr: String::new(),
+            }
+        }
+        Some(HookMode::Warn) => {
+            let line = guard::message(&checked).or_else(|| guard::warning(&checked));
+            Answer::report(line.map(|line| line + "\n").unwrap_or_default())
+        }
+        Some(HookMode::Block) => match guard::message(&checked) {
+            Some(line) => Answer::failure(EXIT_HOOK_BLOCK, line),
+            None => Answer::report(String::new()),
+        },
+    }
+}
+
 /// The answer for a finished report, after saving it when `--save` asked.
 fn finish(given: &Given, document: String) -> Answer {
     if let Some(file) = &given.save
@@ -1842,15 +2060,15 @@ fn save(file: &OsString, document: &str) -> Result<(), &'static str> {
         .map_err(|_| "the file could not be written completely")
 }
 
-fn write_stdout(bytes: &[u8]) -> ExitCode {
+fn write_stdout(bytes: &[u8]) -> Result<(), ()> {
     let mut stdout = io::stdout().lock();
     match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
-        Ok(()) => ExitCode::from(EXIT_OK),
+        Ok(()) => Ok(()),
         // The reader closed the pipe on purpose, for example `| head`.
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => ExitCode::from(EXIT_OK),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
         Err(_) => {
             diagnose("error: the report could not be written to stdout");
-            ExitCode::from(EXIT_OUTPUT_FAILED)
+            Err(())
         }
     }
 }

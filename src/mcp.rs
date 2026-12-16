@@ -128,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 17] = [
+static TOOLS: [Tool; 18] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -410,6 +410,35 @@ static TOOLS: [Tool; 17] = [
                 "top",
                 whole("--top", 0, 1000),
                 "Folder changes listed per followed folder, 0 for all. Default 10.",
+            ),
+        ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "guard",
+        title: "Is there enough free space to keep writing",
+        description: "Checks that a drive still has the free space needed before writing \
+                      something large (installing dependencies, building, downloading models). \
+                      Says ok or not, how much is free and required, and how fast the drive \
+                      fills when snapshots exist. Reads free space only.",
+        command: &["guard"],
+        parameters: &[
+            optional(
+                "drive",
+                Kind::Text { option: "--drive" },
+                "A drive letter such as C, or a path on the drive. Default: the server's \
+                 current drive.",
+            ),
+            optional(
+                "min_free_gb",
+                whole("--min-free-gb", 0, 1_000_000),
+                "Require this many GB free. Default: 5 GB or a twentieth of the drive.",
+            ),
+            optional(
+                "min_free_percent",
+                whole("--min-free-percent", 0, 99),
+                "Require this percentage of the drive free.",
             ),
         ],
         read_only: true,
@@ -831,7 +860,9 @@ fn call(params: Option<&Value>, allowed: &Allowed) -> Result<String, &'static st
     Ok(match arguments(tool, given, allowed) {
         Ok(words) => {
             let answer = cli::execute(&words);
-            if answer.status == 0 {
+            // `guard` reports low space with status 4; that is its answer,
+            // not a failure.
+            if answer.status == 0 || (tool.name == "guard" && !answer.stdout.is_empty()) {
                 tool_result(&answer.stdout, false)
             } else {
                 // The first line says what was wrong; the usage text that
@@ -996,7 +1027,7 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
     let mut words: Vec<OsString> = command.iter().map(OsString::from).collect();
     let scans = !matches!(
         command.as_slice(),
-        ["volumes"] | ["diff"] | ["apply"] | ["restore"] | ["virtual"] | ["trend"]
+        ["volumes"] | ["diff"] | ["apply"] | ["restore"] | ["virtual"] | ["trend"] | ["guard"]
     );
     words.push(OsString::from("--json"));
     words.extend(options);

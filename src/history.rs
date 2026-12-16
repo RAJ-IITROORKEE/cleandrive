@@ -269,11 +269,17 @@ impl Found {
     }
 }
 
-/// Reads the history in `history` and says, per drive, how fast free space
-/// falls, and per followed folder, what grew. Only snapshots taken at most
-/// `days` before the newest one are used. `top` folder changes are listed
-/// per folder; zero lists all.
-pub fn trend(history: &Path, days: u64, top: u64) -> Result<String, String> {
+/// Everything read from a history folder: what was found, each drive's
+/// points with its root, and the saved usage reports.
+struct History {
+    found: Found,
+    points: Vec<(String, Point)>,
+    usage: Vec<UsageFile>,
+}
+
+/// Reads every snapshot file in `history`: the drives' points, and unless
+/// `volumes_only`, the saved usage reports.
+fn read_history(history: &Path, volumes_only: bool) -> Result<History, String> {
     let mut found = Found::default();
     let mut points: Vec<(String, Point)> = Vec::new();
     let mut usage: Vec<UsageFile> = Vec::new();
@@ -293,7 +299,8 @@ pub fn trend(history: &Path, days: u64, top: u64) -> Result<String, String> {
             continue;
         };
         let is_volumes = name.starts_with(VOLUMES_PREFIX);
-        if !name.ends_with(".json") || !(is_volumes || name.starts_with(USAGE_PREFIX)) {
+        let is_usage = !volumes_only && name.starts_with(USAGE_PREFIX);
+        if !name.ends_with(".json") || !(is_volumes || is_usage) {
             continue;
         }
         let path = entry.path();
@@ -349,6 +356,23 @@ pub fn trend(history: &Path, days: u64, top: u64) -> Result<String, String> {
         }
     }
 
+    Ok(History {
+        found,
+        points,
+        usage,
+    })
+}
+
+/// Reads the history in `history` and says, per drive, how fast free space
+/// falls, and per followed folder, what grew. Only snapshots taken at most
+/// `days` before the newest one are used. `top` folder changes are listed
+/// per folder; zero lists all.
+pub fn trend(history: &Path, days: u64, top: u64) -> Result<String, String> {
+    let History {
+        found,
+        mut points,
+        mut usage,
+    } = read_history(history, false)?;
     let newest = found.last.unwrap_or(0);
     let since = newest.saturating_sub(days.saturating_mul(SECONDS_PER_DAY));
 
@@ -459,7 +483,7 @@ fn read_report(path: &Path, found: &mut Found) -> Option<Value> {
 }
 
 /// A signed byte count as people read it: `+1.2 GB`, `-300 MB`, `0 B`.
-fn signed_text(change: i128) -> String {
+pub fn signed_text(change: i128) -> String {
     let amount = u64::try_from(change.unsigned_abs()).unwrap_or(u64::MAX);
     let sign = match change {
         0 => "",
@@ -469,14 +493,24 @@ fn signed_text(change: i128) -> String {
     format!("{sign}{}", size_text(amount))
 }
 
-/// Appends one drive's trend.
-fn drive_trend(out: &mut String, root: &str, series: &[&Point]) {
+/// What a series of points of one drive says about where it is heading.
+pub struct Fit {
+    /// Bytes of free space gained per day; negative when it falls. `None`
+    /// with fewer than two points or less than a day between them.
+    pub per_day: Option<f64>,
+    /// Below this, `volumes` reports low space.
+    pub low_mark: u64,
+    pub low_now: bool,
+    pub days_until_low: Option<u64>,
+    pub days_until_full: Option<u64>,
+    pub outlook: &'static str,
+}
+
+/// Fits free space over time by least squares. `series` is in time order.
+fn fit(series: &[&Point]) -> Fit {
     let first = series[0];
     let last = series[series.len() - 1];
     let span_seconds = last.as_of_unix - first.as_of_unix;
-    let change = i128::from(last.available) - i128::from(first.available);
-
-    // Least squares over (days since the first point, available bytes).
     let slope = (series.len() >= 2 && span_seconds >= SECONDS_PER_DAY).then(|| {
         let count = series.len() as f64;
         let x = |point: &Point| (point.as_of_unix - first.as_of_unix) as f64 / 86_400.0;
@@ -503,13 +537,80 @@ fn drive_trend(out: &mut String, root: &str, series: &[&Point]) {
         (days <= STEADY_DAYS).then(|| days.floor() as u64)
     };
     let days_until_full = days_until(0);
-    let days_until_low = days_until(low_mark);
+    let low_now = last.available < low_mark;
+    let days_until_low = if low_now {
+        Some(0)
+    } else {
+        days_until(low_mark)
+    };
     let outlook = match slope {
         None => "too_little_history",
         Some(slope) if slope < 0.0 && days_until_full.is_some() => "filling",
         Some(slope) if slope > 0.0 && slope * STEADY_DAYS > last.total as f64 => "freeing",
         Some(_) => "steady",
     };
+    Fit {
+        per_day: slope,
+        low_mark,
+        low_now,
+        days_until_low,
+        days_until_full,
+        outlook,
+    }
+}
+
+/// The fit of one drive from the snapshots of the last `days` days and a
+/// reading taken now, and how many points it used.
+pub fn drive_fit(history: &Path, days: u64, root: &str, now: (u64, u64, u64)) -> (usize, Fit) {
+    let (as_of_unix, total, available) = now;
+    let since = as_of_unix.saturating_sub(days.saturating_mul(SECONDS_PER_DAY));
+    let mut points: Vec<Point> = read_history(history, true)
+        .map(|history| history.points)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(other, point)| {
+            other.eq_ignore_ascii_case(root)
+                && point.as_of_unix >= since
+                && point.as_of_unix < as_of_unix
+        })
+        .map(|(_, point)| point)
+        .collect();
+    points.sort_by_key(|point| point.as_of_unix);
+    points.push(Point {
+        as_of_unix,
+        total,
+        available,
+        label: None,
+    });
+    let series: Vec<&Point> = points.iter().collect();
+    (series.len(), fit(&series))
+}
+
+/// The fit of a single reading: no rate, only whether it is low now.
+pub fn drive_fit_now(total: u64, available: u64) -> Fit {
+    let point = Point {
+        as_of_unix: 0,
+        total,
+        available,
+        label: None,
+    };
+    fit(&[&point])
+}
+
+/// Appends one drive's trend.
+fn drive_trend(out: &mut String, root: &str, series: &[&Point]) {
+    let first = series[0];
+    let last = series[series.len() - 1];
+    let span_seconds = last.as_of_unix - first.as_of_unix;
+    let change = i128::from(last.available) - i128::from(first.available);
+    let Fit {
+        per_day: slope,
+        low_now,
+        days_until_low,
+        days_until_full,
+        outlook,
+        ..
+    } = fit(series);
 
     out.push_str("{\"root\":");
     json::push_string(out, root);
@@ -551,15 +652,10 @@ fn drive_trend(out: &mut String, root: &str, series: &[&Point]) {
     }
     out.push_str(",\"outlook\":");
     json::push_string(out, outlook);
-    let low_now = last.available < low_mark;
     let _ = write!(
         out,
         ",\"low_space_now\":{low_now},\"days_until_low\":{},\"days_until_full\":{}}}",
-        if low_now {
-            "0".to_string()
-        } else {
-            json_number(days_until_low)
-        },
+        json_number(days_until_low),
         json_number(days_until_full)
     );
 }

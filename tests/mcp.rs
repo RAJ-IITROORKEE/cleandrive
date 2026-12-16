@@ -197,6 +197,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "diff",
             "snapshot",
             "trend",
+            "guard",
             "save_report"
         ]
     );
@@ -685,5 +686,34 @@ fn snapshot_records_into_the_history_folder_and_trend_reads_it() {
     assert_eq!(report.get("snapshots").get("volume_files").as_u64(), 1);
     assert_eq!(report.get("snapshots").get("usage_files").as_u64(), 1);
     assert_eq!(report.get("days").as_u64(), 30);
+    session.finish();
+}
+
+#[test]
+fn guard_answers_low_space_as_a_result_not_an_error() {
+    let fixture = Fixture::new("mcp-guard");
+    let drive = fixture.root().to_str().unwrap()[..1].to_string();
+    let mut session = Session::start();
+
+    let enough = session.call(
+        "guard",
+        &format!(r#"{{"drive":"{drive}","min_free_gb":0}}"#),
+    );
+    assert!(!enough.get("isError").as_bool(), "{}", text_of(&enough));
+    assert!(parse_json(text_of(&enough)).get("ok").as_bool());
+
+    let short = session.call(
+        "guard",
+        &format!(r#"{{"drive":"{drive}","min_free_gb":1000000}}"#),
+    );
+    assert!(!short.get("isError").as_bool(), "{}", text_of(&short));
+    let report = parse_json(text_of(&short));
+    assert!(!report.get("ok").as_bool());
+    assert!(
+        report
+            .get("message")
+            .as_str()
+            .starts_with("Low disk space: ")
+    );
     session.finish();
 }
