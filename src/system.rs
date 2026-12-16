@@ -72,6 +72,57 @@ unsafe extern "system" {
     fn GetLastError() -> u32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn FindFirstFileW(name: *const u16, data: *mut FindData) -> *mut c_void;
+    fn FindClose(find: *mut c_void) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        security: *mut c_void,
+        disposition: u32,
+        flags: u32,
+        template: *mut c_void,
+    ) -> *mut c_void;
+    fn DeviceIoControl(
+        device: *mut c_void,
+        code: u32,
+        input: *const c_void,
+        input_size: u32,
+        output: *mut c_void,
+        output_size: u32,
+        returned: *mut u32,
+        overlapped: *mut c_void,
+    ) -> i32;
+    fn GetFileTime(file: *mut c_void, creation: *mut u64, access: *mut u64, write: *mut u64)
+    -> i32;
+    fn SetFileTime(
+        file: *mut c_void,
+        creation: *const u64,
+        access: *const u64,
+        write: *const u64,
+    ) -> i32;
+}
+
+#[link(name = "cabinet")]
+unsafe extern "system" {
+    fn CreateCompressor(algorithm: u32, routines: *const c_void, handle: *mut isize) -> i32;
+    fn Compress(
+        handle: isize,
+        data: *const u8,
+        data_size: usize,
+        buffer: *mut u8,
+        buffer_size: usize,
+        compressed_size: *mut usize,
+    ) -> i32;
+    fn CloseCompressor(handle: isize) -> i32;
+}
+
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn SHQueryRecycleBinW(root: *const u16, info: *mut RecycleBinInfo) -> i32;
@@ -128,6 +179,19 @@ struct ProcessInfo {
     application_status: u32,
     session_id: u32,
     restartable: i32,
+}
+
+/// `WIN32_FIND_DATAW`. For a reparse point, `reserved0` holds its tag.
+#[repr(C)]
+struct FindData {
+    attributes: u32,
+    times: [u32; 6],
+    size_high: u32,
+    size_low: u32,
+    reserved0: u32,
+    reserved1: u32,
+    name: [u16; 260],
+    alternate_name: [u16; 14],
 }
 
 /// `SHQUERYRBINFO`: a 32-bit size field, then two 64-bit counts. 24 bytes
@@ -444,4 +508,234 @@ pub fn user_registry_value(path: &str, value: &str) -> Option<RegistryValue> {
     // SAFETY: opened above.
     unsafe { RegCloseKey(key) };
     read
+}
+
+/// The reparse tag of a file or folder that is a reparse point, as its
+/// folder listing reports it. `None` when it cannot be read.
+pub fn reparse_tag(path: &Path) -> Option<u32> {
+    let name = wide(path.to_str()?);
+    // SAFETY: an all-zero `WIN32_FIND_DATAW` is a valid value to write into.
+    let mut data: FindData = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is NUL-terminated and `data` is writable; the search
+    // handle is closed below.
+    let find = unsafe { FindFirstFileW(name.as_ptr(), &raw mut data) };
+    if find.is_null() || find as isize == -1 {
+        return None;
+    }
+    // SAFETY: a valid search handle from the call above.
+    unsafe { FindClose(find) };
+    Some(data.reserved0)
+}
+
+/// An in-memory compressor of the Windows Compression API, used to estimate
+/// how well data compresses without writing anything.
+pub struct Compressor {
+    handle: isize,
+    buffer: Vec<u8>,
+}
+
+/// `COMPRESS_ALGORITHM_XPRESS_HUFF`: close to what Windows' file compression
+/// achieves, and a little worse than its LZX, so estimates err low.
+const COMPRESS_ALGORITHM_XPRESS_HUFF: u32 = 4;
+
+impl Compressor {
+    pub fn new() -> Option<Self> {
+        let mut handle: isize = 0;
+        // SAFETY: `handle` is writable; no custom allocation routines.
+        let created = unsafe {
+            CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, ptr::null(), &raw mut handle)
+        };
+        (created != 0).then(|| Compressor {
+            handle,
+            buffer: vec![0; 128 * 1024],
+        })
+    }
+
+    /// The compressed size of `data`, or its own size when it does not
+    /// compress.
+    pub fn compressed_size(&mut self, data: &[u8]) -> usize {
+        if self.buffer.len() < data.len() + 4096 {
+            self.buffer.resize(data.len() + 4096, 0);
+        }
+        let mut size = 0_usize;
+        // SAFETY: the input and output buffers are valid for the sizes given.
+        let done = unsafe {
+            Compress(
+                self.handle,
+                data.as_ptr(),
+                data.len(),
+                self.buffer.as_mut_ptr(),
+                self.buffer.len(),
+                &raw mut size,
+            )
+        };
+        if done == 0 {
+            data.len()
+        } else {
+            size.min(data.len())
+        }
+    }
+}
+
+impl Drop for Compressor {
+    fn drop(&mut self) {
+        // SAFETY: created in `new` and closed only here.
+        unsafe { CloseCompressor(self.handle) };
+    }
+}
+
+/// The algorithms of Windows' file compression (WOF), as `compact /exe`
+/// names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WofAlgorithm {
+    Xpress4k,
+    Lzx,
+    Xpress8k,
+    Xpress16k,
+}
+
+impl WofAlgorithm {
+    fn code(self) -> u32 {
+        match self {
+            WofAlgorithm::Xpress4k => 0,
+            WofAlgorithm::Lzx => 1,
+            WofAlgorithm::Xpress8k => 2,
+            WofAlgorithm::Xpress16k => 3,
+        }
+    }
+}
+
+/// Why a file was not compressed or decompressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WofRefusal {
+    /// Another program has the file open for writing.
+    InUse,
+    /// Compressing would not save space.
+    NotBeneficial,
+    AccessDenied,
+    /// Not enough free space to hold the decompressed file.
+    DiskFull,
+    /// The file is not compressed by Windows' file compression.
+    NotCompressed,
+    Other(u32),
+}
+
+const GENERIC_READ: u32 = 0x8000_0000;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const OPEN_EXISTING: u32 = 3;
+/// Opens the reparse point itself instead of what it points to.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FSCTL_SET_EXTERNAL_BACKING: u32 = 0x0009_030C;
+const FSCTL_DELETE_EXTERNAL_BACKING: u32 = 0x0009_0314;
+const WOF_CURRENT_VERSION: u32 = 1;
+const WOF_PROVIDER_FILE: u32 = 2;
+const FILE_PROVIDER_CURRENT_VERSION: u32 = 1;
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_SHARING_VIOLATION: u32 = 32;
+const ERROR_LOCK_VIOLATION: u32 = 33;
+const ERROR_DISK_FULL: u32 = 112;
+const ERROR_COMPRESSION_NOT_BENEFICIAL: u32 = 344;
+const ERROR_OBJECT_NOT_EXTERNALLY_BACKED: u32 = 342;
+
+fn wof_refusal(code: u32) -> WofRefusal {
+    match code {
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => WofRefusal::InUse,
+        ERROR_COMPRESSION_NOT_BENEFICIAL => WofRefusal::NotBeneficial,
+        ERROR_ACCESS_DENIED => WofRefusal::AccessDenied,
+        ERROR_DISK_FULL => WofRefusal::DiskFull,
+        ERROR_OBJECT_NOT_EXTERNALLY_BACKED => WofRefusal::NotCompressed,
+        other => WofRefusal::Other(other),
+    }
+}
+
+/// Runs one WOF control on a file, keeping its three file times as they
+/// were. The file is opened for reading only, and fails to open while
+/// another program has it open for writing.
+fn wof_control(path: &Path, code: u32, input: &[u32]) -> Result<(), WofRefusal> {
+    let name = wide(path.to_str().ok_or(WofRefusal::Other(0))?);
+    // SAFETY: `name` is NUL-terminated; the handle is closed below.
+    let file = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ,
+            ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if file.is_null() || file as isize == -1 {
+        // SAFETY: reads the error of the call just made.
+        return Err(wof_refusal(unsafe { GetLastError() }));
+    }
+    let (mut created, mut accessed, mut written) = (0_u64, 0_u64, 0_u64);
+    // SAFETY: a valid handle and writable times.
+    let have_times =
+        unsafe { GetFileTime(file, &raw mut created, &raw mut accessed, &raw mut written) } != 0;
+    let mut returned = 0_u32;
+    let (input_pointer, input_size) = if input.is_empty() {
+        (ptr::null(), 0)
+    } else {
+        (
+            input.as_ptr().cast::<c_void>(),
+            u32::try_from(std::mem::size_of_val(input)).unwrap_or(0),
+        )
+    };
+    // SAFETY: a valid handle; the input buffer is valid for its size and no
+    // output is asked for.
+    let done = unsafe {
+        DeviceIoControl(
+            file,
+            code,
+            input_pointer,
+            input_size,
+            ptr::null_mut(),
+            0,
+            &raw mut returned,
+            ptr::null_mut(),
+        )
+    };
+    // SAFETY: reads the error of the call just made.
+    let error = if done == 0 {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    if have_times {
+        // SAFETY: a valid handle opened with FILE_WRITE_ATTRIBUTES.
+        unsafe {
+            SetFileTime(
+                file,
+                &raw const created,
+                &raw const accessed,
+                &raw const written,
+            )
+        };
+    }
+    // SAFETY: opened above.
+    unsafe { CloseHandle(file) };
+    if done == 0 {
+        return Err(wof_refusal(error));
+    }
+    Ok(())
+}
+
+/// Compresses a file with Windows' file compression, as `compact /exe`
+/// does. The file stays readable as before; writing to it undoes it.
+pub fn wof_compress(path: &Path, algorithm: WofAlgorithm) -> Result<(), WofRefusal> {
+    let input = [
+        WOF_CURRENT_VERSION,
+        WOF_PROVIDER_FILE,
+        FILE_PROVIDER_CURRENT_VERSION,
+        algorithm.code(),
+        0,
+    ];
+    wof_control(path, FSCTL_SET_EXTERNAL_BACKING, &input)
+}
+
+/// Decompresses a file that Windows' file compression compressed.
+pub fn wof_decompress(path: &Path) -> Result<(), WofRefusal> {
+    wof_control(path, FSCTL_DELETE_EXTERNAL_BACKING, &[])
 }

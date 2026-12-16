@@ -615,7 +615,7 @@ fn walk_untracked(
                 } else {
                     format!("{relative}/{name}")
                 };
-                match entry::classify(&metadata) {
+                match entry::classify_with(&metadata, || entry.path()) {
                     EntryKind::Directory | EntryKind::OsDirectory => {
                         if is_working_copy(&entry.path()) || ignored(rules, &path, true) {
                             continue;
@@ -825,7 +825,7 @@ fn folder_size(folder: &Path) -> (u64, bool) {
                 complete = false;
                 continue;
             };
-            match entry::classify(&metadata) {
+            match entry::classify_with(&metadata, || entry.path()) {
                 EntryKind::File => bytes = bytes.saturating_add(metadata.len()),
                 EntryKind::Directory | EntryKind::OsDirectory => pending.push(entry.path()),
                 EntryKind::Link | EntryKind::NotLocal => {}

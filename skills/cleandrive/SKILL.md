@@ -10,7 +10,7 @@ metadata:
 
 # CleanDrive (early preview)
 
-CleanDrive reports how full each drive is, where the space went, which development leftovers a folder or drive holds, which projects hold them, what the caches and tool folders in the user profile take, and which files are exact copies of each other. It only reads; the files it can write are a report you ask it to save and the snapshots `snapshot` adds to its own history folder. This skill has no step that deletes, moves or changes a file, and you must not add one.
+CleanDrive reports how full each drive is, where the space went, which development leftovers a folder or drive holds, which projects hold them, what the caches and tool folders in the user profile take, and which files are exact copies of each other. It only reads; the files it can write are a report you ask it to save and the snapshots `snapshot` adds to its own history folder. This skill has no step that deletes a file, and you must not add one; the only changes it can make are moving approved plan items to the Recycle Bin and compressing a folder the user agreed to, both reversible.
 
 ## Rules
 
@@ -41,6 +41,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | Which old toolchain, runtime and extension versions are installed | `toolchains` | the toolchains report |
 | What Windows itself takes: Recycle Bin, Windows.old, page or hibernation file, update cache, temp files, dumps | `windows` | the Windows report |
 | Files that exist more than once | `duplicates` | the duplicates report |
+| To win space without deleting, or for a big idle folder they want to keep | `compress` (the estimate) | the compression report; then ask before `--apply --confirm` |
 | What grew since an earlier scan | the same scan with `--save`, then `diff` | the changes report |
 | How fast a drive fills, when it will run out, or to follow it over time | `trend`; if it has no snapshots, `snapshot` now and offer `schedule` | the trend report |
 | Whether there is room before you write something large yourself (an install, a build, a download) | `guard --json` on the drive you will write to | one line: free, required, ok; if not ok, stop and tell the user |
@@ -49,7 +50,7 @@ CleanDrive reports how full each drive is, where the space went, which developme
 | To clean up, remove leftovers or free space in a folder or drive they named | `plan` | the removal plan; then stop and ask |
 | "My disk is full", with nothing more | `volumes`, then `usage` and `dev scan` on the same folder or drive; `caches` and `windows` as well when it is the system drive | the usage report, then the leftovers report, then the caches report; then offer `duplicates` |
 
-If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply` and `restore`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
+If the tools `volumes`, `usage`, `dev_scan`, `projects`, `repos`, `plan`, `caches`, `agents`, `virtual`, `toolchains`, `windows`, `duplicates`, `compress`, `diff`, `snapshot`, `trend`, `guard`, `policy` and `save_report` (and, on a server that allows it, `apply`, `restore` and `compress_apply`) are available to you as MCP tools, call those and skip the shell; they return the same reports. Every rule and every report format here applies unchanged.
 
 ## Steps
 
@@ -536,6 +537,21 @@ Say that the size is what Windows sees, that how much Linux still uses is not vi
 Leave out items whose `present` is false. Under the table: Storage Sense on or off, `totals.measured_text`, and `totals.yours_text` (the Recycle Bins and crash dumps, the only items the user clears by hand). For `user_temp`, give `old_text` too.
 
 Say that these belong to Windows and are cleared with the tool named, never by deleting files; that `unknown` and `not_measured` need administrator rights or Windows' own tools; and never run `powercfg`, `Dism`, `vssadmin` or `cleanmgr` yourself. Never suggest touching the installer cache or the page file.
+
+## Compression report (`compress`)
+
+| Item | Value |
+| --- | --- |
+| Folder | `root`, idle `idle_days` days |
+| Files that could shrink | `files.candidates`, `bytes.candidates_text` |
+| Left alone | `files.compressed_formats` compressed formats, `files.too_small` tiny files (`bytes.too_small_text`), `files.already_compressed` already compressed |
+| Takes now | `estimate.takes_now_text` |
+| Would take | `estimate.would_take_text` |
+| Estimated saving | `estimate.saving_text` |
+
+Then the `by_extension` rows (extension, files, `saving_text`, `remaining_percent`) and the `folders` rows (path, `saving_text`).
+
+Say that files stay where they are and every program still reads them, that writing to a file undoes it for that file, and that a folder still in use gains little. Compress only after the user agreed to that folder: `compress <folder> --apply --json` first (a dry run), then with `--confirm`. Report `result.saved_text`, `in_use` and `not_beneficial`. `--undo --confirm` reverses it. Compression is not deletion: never describe it as freeing the files.
 
 ## Toolchains report (`toolchains`)
 

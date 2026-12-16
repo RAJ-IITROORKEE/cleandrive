@@ -201,6 +201,7 @@ fn the_tools_are_listed_with_a_schema_each() {
             "trend",
             "guard",
             "policy",
+            "compress",
             "save_report"
         ]
     );
@@ -718,5 +719,39 @@ fn guard_answers_low_space_as_a_result_not_an_error() {
             .as_str()
             .starts_with("Low disk space: ")
     );
+    session.finish();
+}
+
+#[test]
+fn compress_estimates_on_any_server_and_applies_only_with_removal_allowed() {
+    let fixture = small_tree("mcp-compress");
+    let scanned = fixture.path("scanned");
+    let arguments = format!(r#"{{"folder":"{}"}}"#, json_path(&scanned));
+
+    let mut plain = Session::start();
+    let estimate = plain.call("compress", &arguments);
+    assert!(!estimate.get("isError").as_bool(), "{}", text_of(&estimate));
+    assert_eq!(
+        parse_json(text_of(&estimate)).get("mode").as_str(),
+        "estimate"
+    );
+    let hidden = plain.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"compress_apply","arguments":{arguments}}}}}"#
+    ));
+    assert!(hidden.find("error").is_some());
+    plain.finish();
+
+    let allow = scanned.to_str().unwrap().to_string();
+    let mut session = Session::start_with(&["--allow", &allow, "--allow-removal"]);
+    let dry = session.call("compress_apply", &arguments);
+    assert!(!dry.get("isError").as_bool(), "{}", text_of(&dry));
+    let report = parse_json(text_of(&dry));
+    assert_eq!(report.get("mode").as_str(), "apply");
+    assert!(report.get("dry_run").as_bool());
+    let undo = session.call(
+        "compress_apply",
+        &format!(r#"{{"folder":"{}","undo":true}}"#, json_path(&scanned)),
+    );
+    assert_eq!(parse_json(text_of(&undo)).get("mode").as_str(), "undo");
     session.finish();
 }

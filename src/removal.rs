@@ -480,7 +480,7 @@ fn measure(root: &Path) -> Result<(Measured, Checked), (Skip, String)> {
         for item in reader {
             let entry = item.map_err(|_| incomplete())?;
             let metadata = entry.metadata().map_err(|_| incomplete())?;
-            match entry::classify(&metadata) {
+            match entry::classify_with(&metadata, || entry.path()) {
                 EntryKind::Link => checked.links += 1,
                 EntryKind::NotLocal => checked.not_local += 1,
                 EntryKind::OsDirectory => checked.protected += 1,

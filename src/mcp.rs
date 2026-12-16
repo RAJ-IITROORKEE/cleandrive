@@ -128,7 +128,7 @@ const MAX_SECONDS: Parameter = optional(
 );
 const TOP: &str = "How many rows to list; the rest are summed. 0 lists all.";
 
-static TOOLS: [Tool; 20] = [
+static TOOLS: [Tool; 22] = [
     Tool {
         name: "volumes",
         title: "Drives and free space",
@@ -473,6 +473,59 @@ static TOOLS: [Tool; 20] = [
         )],
         read_only: true,
         removal: false,
+    },
+    Tool {
+        name: "compress",
+        title: "How much Windows file compression would save",
+        description: "Estimates how much Windows' own file compression (compact /exe:lzx) would \
+                      save in a folder, from samples compressed in memory: per extension and \
+                      per subfolder. Files would stay in place and readable. Changes nothing.",
+        command: &["compress"],
+        parameters: &[
+            FOLDER,
+            optional(
+                "min_size_kb",
+                whole("--min-size-kb", 5, 1_048_576),
+                "Leave files smaller than this many KB alone. Default 8.",
+            ),
+            MAX_SECONDS,
+        ],
+        read_only: true,
+        removal: false,
+    },
+    Tool {
+        name: "compress_apply",
+        title: "Compress a folder with Windows file compression, or undo it",
+        description: "Compresses the files of a folder in place with Windows' own file \
+                      compression, or decompresses them with undo. Nothing is moved or deleted. \
+                      Without confirm it is a dry run. Call it with confirm only after the user \
+                      has seen the estimate and agreed.",
+        command: &["compress"],
+        parameters: &[
+            FOLDER,
+            optional(
+                "undo",
+                Kind::Switch { option: "--undo" },
+                "true to decompress instead.",
+            ),
+            optional(
+                "confirm",
+                Kind::Switch {
+                    option: "--confirm",
+                },
+                "true to really change how the files are stored.",
+            ),
+            optional(
+                "algorithm",
+                Kind::Text {
+                    option: "--algorithm",
+                },
+                "lzx (default), xpress16k, xpress8k or xpress4k.",
+            ),
+            MAX_SECONDS,
+        ],
+        read_only: false,
+        removal: true,
     },
     Tool {
         name: "save_report",
@@ -1067,6 +1120,9 @@ fn arguments(tool: &Tool, given: &Value, allowed: &Allowed) -> Result<Vec<OsStri
     }
 
     let mut words: Vec<OsString> = command.iter().map(OsString::from).collect();
+    if tool.name == "compress_apply" && !options.iter().any(|option| option == "--undo") {
+        words.push(OsString::from("--apply"));
+    }
     let scans = !matches!(
         command.as_slice(),
         ["volumes"] | ["diff"] | ["apply"] | ["restore"] | ["virtual"] | ["trend"] | ["guard"]

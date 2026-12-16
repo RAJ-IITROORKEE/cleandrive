@@ -16,8 +16,8 @@ use crate::budget::Deadline;
 use crate::tier::Clock;
 use crate::walk::Limits;
 use crate::{
-    agents, caches, diff, duplicates, guard, history, mcp, plan, policy, removal, report, repos,
-    scope, survey, toolchains, virtualdisks, volume, walk, winspace,
+    agents, caches, compress, diff, duplicates, guard, history, mcp, plan, policy, removal, report,
+    repos, scope, survey, toolchains, virtualdisks, volume, walk, winspace,
 };
 
 const VERSION_LINE: &str = concat!("cleandrive ", env!("CARGO_PKG_VERSION"));
@@ -38,6 +38,7 @@ Usage:
   cleandrive toolchains --json [--max-seconds N]
   cleandrive windows --json [--max-seconds N]
   cleandrive duplicates <folder> --json [options]
+  cleandrive compress <folder> --json [--apply|--undo] [--confirm] [options]
   cleandrive diff <older report> <newer report> --json [--top N]
   cleandrive apply <plan file> --plan-id ID --items LIST --json [options]
   cleandrive restore --entry N --json [--confirm] [--log FILE]
@@ -158,6 +159,27 @@ duplicates
                       summed in \"omitted\". 0 lists all (default 30).
   --max-read-mb N     Stop comparing before more than N MB would be read in
                       full, 1 to 16777216 (default 20480, which is 20 GB).
+
+compress
+  Estimates how much Windows' own file compression (as compact /exe uses it)
+  would save in <folder>, from samples compressed in memory. Files stay
+  where they are and readable as before. Media, archives, installers, disk
+  images, databases and files of 4 KB or less are left alone.
+
+  --apply             Compress the files. Without --confirm, only says what
+                      it would do. Files that a program has open for writing
+                      are skipped. File times are kept.
+  --undo              Decompress every compressed file below <folder>, after
+                      checking there is room. Needs --confirm to act.
+  --confirm           Really compress or decompress.
+  --algorithm A       lzx (default, smallest), xpress16k, xpress8k or
+                      xpress4k (fastest to read).
+  --min-size-kb N     Leave files smaller than N KB alone, 5 to 1048576
+                      (default 8).
+  --sample-mb N       Read at most N MB for the estimate, 1 to 4096 (default 64).
+  --log FILE          Append to this log instead of
+                      %LOCALAPPDATA%\\CleanDrive\\compressions.jsonl.
+  Also --max-seconds, --max-entries and --workers.
 
 diff
   Compares two reports that were saved with --save by the same command about
@@ -672,6 +694,7 @@ enum Request {
     Schedule(ScheduleArguments),
     Guard(GuardArguments),
     Policy(PolicyArguments),
+    Compress(CompressArguments),
 }
 
 /// The arguments of `apply`, which take text as well as numbers.
@@ -715,6 +738,19 @@ struct GuardArguments {
     rule: guard::Rule,
     history: Option<OsString>,
     hook: Option<HookMode>,
+}
+
+struct CompressArguments {
+    folder: OsString,
+    mode: compress::Mode,
+    confirm: bool,
+    algorithm: crate::system::WofAlgorithm,
+    min_size_kb: u64,
+    sample_mb: u64,
+    max_seconds: Option<u64>,
+    max_entries: u64,
+    workers: Option<usize>,
+    log: Option<OsString>,
 }
 
 struct PolicyArguments {
@@ -814,6 +850,7 @@ pub fn execute(arguments: &[OsString]) -> Answer {
         Ok(Request::Schedule(arguments)) => schedule(&arguments),
         Ok(Request::Guard(arguments)) => run_guard(&arguments),
         Ok(Request::Policy(arguments)) => show_policy(&arguments, started),
+        Ok(Request::Compress(arguments)) => run_compress(&arguments, started),
         // A mistake in a hook's command must not block the agent's tools.
         Err(reason) if is_hook(arguments) => {
             Answer::failure(EXIT_OUTPUT_FAILED, format!("cleandrive guard: {reason}"))
@@ -869,6 +906,7 @@ fn parse(arguments: &[OsString], started: Instant) -> Result<Request, &'static s
         [Some("schedule"), ..] => parse_schedule(&arguments[1..]).map(Request::Schedule),
         [Some("guard"), ..] => parse_guard(&arguments[1..]).map(Request::Guard),
         [Some("policy"), ..] => parse_policy(&arguments[1..]).map(Request::Policy),
+        [Some("compress"), ..] => parse_compress(&arguments[1..]).map(Request::Compress),
         _ => Err("unsupported arguments"),
     }
 }
@@ -1443,6 +1481,108 @@ fn parse_policy(arguments: &[OsString]) -> Result<PolicyArguments, &'static str>
     }
     if !json {
         return Err("policy needs --json; it is the only output format in this preview");
+    }
+    Ok(parsed)
+}
+
+fn parse_compress(arguments: &[OsString]) -> Result<CompressArguments, &'static str> {
+    let mut folder: Option<OsString> = None;
+    let mut parsed = CompressArguments {
+        folder: OsString::new(),
+        mode: compress::Mode::Estimate,
+        confirm: false,
+        algorithm: crate::system::WofAlgorithm::Lzx,
+        min_size_kb: 8,
+        sample_mb: 64,
+        max_seconds: None,
+        max_entries: DEFAULT_MAX_ENTRIES,
+        workers: None,
+        log: None,
+    };
+    let (mut json, mut options_ended) = (false, false);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        let option = argument
+            .to_str()
+            .filter(|text| !options_ended && text.starts_with('-'));
+        let Some(option) = option else {
+            if folder.replace(argument.clone()).is_some() {
+                return Err("compress takes exactly one folder");
+            }
+            continue;
+        };
+        if option != "--" && seen.contains(&option) {
+            return Err("an option of compress was given twice");
+        }
+        seen.push(option);
+        let mut number = |min: u64, max: u64, problem: &'static str| {
+            remaining
+                .next()
+                .and_then(|text| whole_number(text, min, max))
+                .ok_or(problem)
+        };
+        match option {
+            "--" => options_ended = true,
+            "--json" => json = true,
+            "--confirm" => parsed.confirm = true,
+            "--apply" | "--undo" => {
+                if parsed.mode != compress::Mode::Estimate {
+                    return Err("compress takes either --apply or --undo, not both");
+                }
+                parsed.mode = if option == "--apply" {
+                    compress::Mode::Apply
+                } else {
+                    compress::Mode::Undo
+                };
+            }
+            "--algorithm" => {
+                let problem = "--algorithm needs lzx, xpress16k, xpress8k or xpress4k";
+                parsed.algorithm = match text_value(&mut remaining, problem)?.to_str() {
+                    Some("lzx") => crate::system::WofAlgorithm::Lzx,
+                    Some("xpress16k") => crate::system::WofAlgorithm::Xpress16k,
+                    Some("xpress8k") => crate::system::WofAlgorithm::Xpress8k,
+                    Some("xpress4k") => crate::system::WofAlgorithm::Xpress4k,
+                    _ => return Err(problem),
+                };
+            }
+            "--min-size-kb" => {
+                parsed.min_size_kb = number(
+                    5,
+                    1_048_576,
+                    "--min-size-kb needs a whole number from 5 to 1048576",
+                )?;
+            }
+            "--sample-mb" => {
+                parsed.sample_mb =
+                    number(1, 4096, "--sample-mb needs a whole number from 1 to 4096")?;
+            }
+            "--max-seconds" => {
+                parsed.max_seconds = Some(number(
+                    MAX_SECONDS.min,
+                    MAX_SECONDS.max,
+                    MAX_SECONDS.problem,
+                )?);
+            }
+            "--max-entries" => {
+                parsed.max_entries = number(MAX_ENTRIES.min, MAX_ENTRIES.max, MAX_ENTRIES.problem)?;
+            }
+            "--workers" => {
+                parsed.workers = Some(
+                    usize::try_from(number(WORKERS.min, WORKERS.max, WORKERS.problem)?)
+                        .unwrap_or(1),
+                );
+            }
+            "--log" => parsed.log = Some(text_value(&mut remaining, "--log needs a file")?),
+            _ => return Err("unknown option for compress"),
+        }
+    }
+    parsed.folder = folder.ok_or("compress needs a folder")?;
+    if !json {
+        return Err("compress needs --json; it is the only output format in this preview");
+    }
+    if parsed.confirm && parsed.mode == compress::Mode::Estimate {
+        return Err("--confirm goes with --apply or --undo");
     }
     Ok(parsed)
 }
@@ -2242,6 +2382,67 @@ fn show_policy(arguments: &PolicyArguments, started: Instant) -> Answer {
             (DEFAULT_INACTIVE_DAYS, DEFAULT_STALE_DAYS),
         ),
         stderr: String::new(),
+    }
+}
+
+fn run_compress(arguments: &CompressArguments, started: Instant) -> Answer {
+    let refused = |reason: &str| {
+        Answer::failure(
+            EXIT_FOLDER_REFUSED,
+            format!("error: nothing was compressed: {reason}"),
+        )
+    };
+    let root = match scope::resolve_root(&arguments.folder) {
+        Ok(root) => root,
+        Err(refusal) => return refused(&format!("folder refused: {}", refusal.reason())),
+    };
+    let root_text = root.to_string_lossy().into_owned();
+    let rules = match policy_for(&root) {
+        Ok(rules) => rules,
+        Err(answer) => return answer,
+    };
+    let log = match &arguments.log {
+        Some(file) => match path::absolute(file) {
+            Ok(file) => file,
+            Err(_) => return refused("--log needs a usable file name"),
+        },
+        None => match compress::default_log() {
+            Some(file) => file,
+            None => return refused("LOCALAPPDATA is not set; name a log with --log"),
+        },
+    };
+    let letter = root_text.as_bytes()[0].to_ascii_uppercase();
+    let volume = volume::list()
+        .into_iter()
+        .find(|volume| volume.letter == letter);
+    let request = compress::Request {
+        root,
+        root_text,
+        mode: arguments.mode,
+        confirm: arguments.confirm,
+        algorithm: arguments.algorithm,
+        min_size: arguments.min_size_kb.saturating_mul(1024),
+        sample_bytes: arguments.sample_mb.saturating_mul(1024 * 1024),
+        max_entries: arguments.max_entries,
+        workers: arguments.workers.unwrap_or_else(default_workers),
+        deadline: arguments
+            .max_seconds
+            .map_or_else(Deadline::none, |seconds| Deadline::after(started, seconds)),
+        max_seconds: arguments.max_seconds,
+        log,
+        as_of_unix: now_unix(),
+        ignore: rules.ignore.clone(),
+        file_system: volume
+            .as_ref()
+            .and_then(|volume| volume.file_system.clone()),
+        available: volume
+            .as_ref()
+            .and_then(|volume| volume.space)
+            .map(|space| space.available_bytes),
+    };
+    match compress::run(&request) {
+        Ok(document) => Answer::report(document),
+        Err(reason) => refused(&reason),
     }
 }
 

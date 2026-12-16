@@ -51,6 +51,7 @@ mod budget;
 mod caches;
 mod category;
 mod cli;
+mod compress;
 mod diff;
 mod duplicates;
 mod entry;

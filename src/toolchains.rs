@@ -262,9 +262,9 @@ fn folders(path: &Path) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = reader
         .flatten()
         .filter(|entry| {
-            entry
-                .metadata()
-                .is_ok_and(|metadata| entry::classify(&metadata) == EntryKind::Directory)
+            entry.metadata().is_ok_and(|metadata| {
+                entry::classify_with(&metadata, || entry.path()) == EntryKind::Directory
+            })
         })
         .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
         .filter(|(name, _)| !name.starts_with('.'))
@@ -554,7 +554,7 @@ fn size(folder: &Path, deadline: Deadline) -> (u64, u64, u64) {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            match entry::classify(&metadata) {
+            match entry::classify_with(&metadata, || entry.path()) {
                 EntryKind::File => {
                     bytes = bytes.saturating_add(metadata.len());
                     files += 1;

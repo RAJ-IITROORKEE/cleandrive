@@ -504,7 +504,7 @@ impl Shared<'_> {
                 }
             };
 
-            let kind = entry::classify(&metadata);
+            let kind = entry::classify_with(&metadata, || entry.path());
             let file_name = entry.file_name();
             // A name that is not valid Unicode cannot equal any rule or
             // manifest; such a folder is searched like any other.
@@ -624,7 +624,7 @@ impl Shared<'_> {
                 }
             };
 
-            match entry::classify(&metadata) {
+            match entry::classify_with(&metadata, || entry.path()) {
                 EntryKind::Link => tally.links += 1,
                 EntryKind::NotLocal => tally.not_local += 1,
                 EntryKind::OsDirectory => tally.protected += 1,

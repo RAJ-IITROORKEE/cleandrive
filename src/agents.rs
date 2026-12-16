@@ -389,7 +389,7 @@ fn size_without_git(folder: &Path) -> (u64, u64) {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            match crate::entry::classify(&metadata) {
+            match crate::entry::classify_with(&metadata, || entry.path()) {
                 crate::entry::EntryKind::File => {
                     bytes = bytes.saturating_add(metadata.len());
                     files += 1;

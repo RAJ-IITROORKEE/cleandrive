@@ -367,7 +367,7 @@ impl Shared<'_> {
                 }
             };
 
-            let kind = entry::classify(&metadata);
+            let kind = entry::classify_with(&metadata, || entry.path());
             let file_name = entry.file_name();
             let name = file_name.to_str();
             match kind {
